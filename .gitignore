@@ -16,12 +16,14 @@ __pycache__/
 .coverage
 htmlcov/
 
-# Local builds, diagnostics and editor state.
+# Local builds, diagnostics, agent data and editor state.
 /build/
 /build-public/
+/build-macos-*/
 /dist/
 /releases/
 /artifacts/
+.workbuddy/
 *.log
 .idea/
 .vscode/
@@ -33,3 +35,9 @@ Desktop.ini
 /*.txt
 !requirements.txt
 !requirements-dev.txt
+
+# macOS environment and Finder metadata.
+.venv-mac/
+.DS_Store
+
+/build-macos/

@@ -1,6 +1,8 @@
 [settings]
 api_key =
-# 留空使用默认的智谱 GLM；可改成任何 OpenAI 兼容接口，例如 https://api.deepseek.com
+# 留空使用 https://api.deepseek.com 和 deepseek-flash
 base_url =
-# 留空使用默认模型 glm-4-flash-250414
 model =
+defaults_version = 2
+hotkey_modifier = ctrl
+double_click_interval = 0.4

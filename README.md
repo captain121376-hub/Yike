@@ -1,132 +1,53 @@
-# Double Ctrl Translator
+# 译刻 Yike
 
-一个 Windows 桌面划词翻译小工具。选中文字后，快速按两次 `Ctrl`，在鼠标附近查看中英翻译。
-
-A lightweight Windows selection translator, activated by a double tap of Ctrl.
+**一刻即译。** macOS 菜单栏划词翻译工具。选中文字，双击 Ctrl，即可在选区附近查看中英翻译。
 
 ## 功能
 
-- 双击左侧或右侧 `Ctrl` 翻译选中的文字，普通 `Ctrl+C`、`Ctrl+V` 不作为翻译快捷键。
-- 中译英、英译中，悬浮窗显示原文和译文，一键复制整段译文。
-- 悬浮窗采用透明液态玻璃风格：背后的画面轻微模糊后透出来，边缘有折射和高光描边，文字按背景深浅自动变色。
-- 点击朗读按钮收听原文。
-- 默认使用智谱 GLM，也可以在“更多设置”里换成任何 OpenAI 兼容接口（自定义接口地址、API Key 和模型）。
-- 系统托盘菜单支持接口设置（API Key / 接口地址 / 模型）、管理开机自启和退出程序。
-- Python 源码开放，可自行修改提示词、模型、快捷键参数和界面。
+- 黑白极简界面，侧栏设置，分组表单；设计稿位于 `design/`。
+- 弹窗显示原文与译文，支持选中复制、⌘C、⌘A、朗读原文、拖动和固定。
+- 默认 DeepSeek：`https://api.deepseek.com` / `deepseek-flash`，关闭思考模式。
+- 支持自定义 OpenAI 兼容 Chat Completions 接口。
+- 侧栏包含通用、模型服务、外观、快捷键与关于。仅保留极简外观。
+- 可在通用页选择登录时启动；默认不自动注册启动项。
 
-## 环境要求
+## 运行
 
-- Windows 10 / 11。项目使用 Windows 注册表、剪贴板和音频接口，不支持直接在 macOS / Linux 上运行。
-- Python 3.11 或更新版本，包含 Tkinter。当前本地验证环境为 Windows + Python 3.12。
-- 可访问智谱 BigModel 和 Microsoft Edge 在线语音服务的网络。
-- 自己的智谱 API Key。请在 [BigModel 开放平台](https://bigmodel.cn/)申请，模型权限、额度和计费以平台当前规则为准。
+仅支持 macOS。需要 Python 3.11+（含 Tkinter），以及可用的网络和模型 API Key。打包环境还需与 Python 版本兼容的 py2app。
 
-默认翻译模型为 `glm-4-flash-250414`，参考[模型官方文档](https://docs.bigmodel.cn/cn/guide/models/free/glm-4-flash-250414)。朗读使用 [edge-tts](https://github.com/rany2/edge-tts)，不是离线语音合成。
+双击 `start.command`，或执行：
 
-## 快速开始
-
-1. 点击仓库页面的 `Code > Download ZIP` 并解压，或者使用 Git 克隆。
-2. 安装 [Python](https://www.python.org/downloads/windows/)，建议安装时启用 Python Launcher。
-3. 双击 `setup.bat` 安装依赖。脚本仅创建本项目下的 `.venv`，不要求 Conda，也不会自动接受第三方服务条款。
-4. 双击 `start.bat` 启动，首次运行时在设置窗口填写自己的 API Key。
-5. 在浏览器、编辑器等应用中选中可复制的文字，快速按两次 `Ctrl`。
-
-命令行方式，在 PowerShell 中运行：
-
-```powershell
-git clone https://github.com/xintiaoStark/double-ctrl-translator.git
-cd double-ctrl-translator
-.\setup.bat
-.\start.bat
+```sh
+python3 -m venv .venv-mac
+.venv-mac/bin/python -m pip install -r requirements.txt
+.venv-mac/bin/python translator.py
 ```
 
-日常需要隐藏命令行窗口时，双击 `start_hidden.vbs`。如果系统禁用 Windows Script Host，使用 `start.bat` 即可。
+首次启动在模型服务页输入密钥并保存。菜单栏“设置…”随时可修改。需在系统设置 → 隐私与安全性 → 辅助功能中授予运行程序权限（源码模式通常是终端/Python，打包后是译刻）。普通翻译不需要屏幕录制权限。
 
-也可以不使用批处理，手动创建环境和运行：
+## 配置与隐私
 
-```powershell
-py -3 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\.venv\Scripts\python.exe translator.py
+源码运行时配置保存在项目的 `translator_config.ini`；打包后沿用 `~/Library/Application Support/DoubleCtrlTranslator/translator_config.ini`，以兼容旧安装。默认服务商标记为 `defaults_version = 2`。旧智谱配置会保留旧接口和模型，切换到 DeepSeek 时请换用对应密钥。
+
+API Key 明文保存在本机。翻译会将选中文字发送到所配置的模型服务；朗读通过 edge-tts 发送原文至 Microsoft 在线语音服务。不记录选中文字，不截屏。不要共享实际配置或已配置的整个运行目录。
+
+读取选中文字依赖模拟 ⌘C，会临时使用剪贴板并尝试恢复原来的文本；图片和富文本不保证恢复。键盘监听仅用于识别双击手势。快速重复触发时仅执行一个请求，避免剪贴板和结果相互覆盖。
+
+## 开发与打包
+
+```sh
+.venv-mac/bin/python -m unittest discover -s tests -v
+.venv-mac/bin/python -m pip check
+.venv-mac/bin/python -m pip install -r requirements-dev.txt
+./build-mac.sh
 ```
 
-如果没有 `py` 命令，可用已安装的 Python 3.11+ 对应的 `python` 命令替代第一行。
+`translator.py`：配置、macOS 系统集成、翻译请求、快捷键与弹窗。`yike_ui.py`：侧栏设置页。`yike_widgets.py`：统一按钮与绘制工具。`yike_theme.py`：单色品牌与旧配置解析。`assets/`：SVG、PNG、ICNS 图标。
 
-## 使用与配置
+构建产物为 `releases/macos/Yike.app` 和 `Yike.dmg`。本机 ad-hoc 签名不等于 Apple 公证；对外分发前需自行安排签名、公证及目标机器测试。不要携带真实配置文件。安装后可在通用页开启登录启动；旧 LaunchAgent 标识保留，以避免重复启动。
 
-翻译完成后，点击悬浮窗外部区域关闭窗口。复制按钮（或 `Ctrl+C`）复制整段译文，朗读按钮朗读原文，按住空白处可以拖动。退出请右键点击系统托盘中的翻译工具图标，选择“退出”。
+## 限制
 
-悬浮窗样式默认使用“清透”预设，托盘菜单里不提供外观调整。想自己调时，在源码模式下双击 `tools\glass_tuner.bat`：先点一个预设（清透 / 磨砂 / 深色），再按需拖动滑块、点色块选颜色，旁边的预览框会实时变化。点“保存”后写入 `translator_config.ini` 的 `[glass]` 部分，EXE 读取同目录的这个文件时同样生效。
+适合短句和段落，请求输出上限为 512 tokens；长译文可滚动。中英方向由简单汉字规则判断，无 OCR。鼠标拖选后优先在选区附近显示；键盘选区回退到鼠标附近。辅助功能权限、目标应用的复制行为、真实网络翻译和语音播放需要实机验证。仅使用 Tkinter，未迁移到 SwiftUI/AppKit 原生控件。
 
-API Key 保存在脚本或 EXE 同目录的 `translator_config.ini` 中。通常由首次设置窗口自动创建；需要手动配置时，可以复制 `translator_config.ini.example`，重命名为 `translator_config.ini`，再填写 `api_key`。右键托盘图标选择“接口设置（API Key / 模型）”可以随时修改。
-
-想换用其他模型或服务商时，在设置窗口点开“更多设置”，填写接口地址和模型名，例如 DeepSeek 填 `https://api.deepseek.com` 和 `deepseek-chat`，OpenAI 填 `https://api.openai.com/v1` 和对应模型名，API Key 填该服务商的密钥。接口地址可以只写到版本号，程序会自动补上 `/chat/completions`；也可以直接填完整地址。点“测试连接”会用 `Hello` 试翻译一次，确认能用再保存。点“恢复默认”回到智谱 GLM 的地址和 `glm-4-flash-250414`。这两项保持默认时，配置文件里会留空，以后默认值更新也会自动生效。
-
-开机自启可通过托盘菜单管理。源码模式也可运行 `add_startup.bat` 开启，或运行 `remove_startup.bat` 关闭。当前 EXE 沿用原有行为：首次成功配置密钥后自动启用开机自启，可在托盘菜单取消。启动项位于当前用户注册表的 `Software\Microsoft\Windows\CurrentVersion\Run`，值名为 `Translator`。不要同时启用多个副本；迁移旧版本时，先关闭旧启动项。
-
-## 隐私与安全
-
-- API Key 以**明文**保存在本地 INI 文件，不是加密凭据存储。不要共享该文件，不要把已配置的整个运行目录打包发送给别人。
-- 翻译时，选中的文本会发送到智谱 BigModel（或你在“更多设置”里填写的接口地址）；点击朗读时，原文会通过 edge-tts 发送到 Microsoft Edge 在线语音服务。不要使用本工具处理未经授权发送到第三方的敏感内容。
-- 获取选中文字依赖模拟 `Ctrl+C`，会临时清空和使用剪贴板，并尝试恢复之前的文本。图片、富文本和其他非文本剪贴板内容不保证恢复。
-- 玻璃效果需要看到悬浮窗背后的画面：悬浮窗显示期间，程序会截取它背后那一小块屏幕（约每 0.6 秒一次，拖动时更频繁），只在内存中用来绘制玻璃，不保存、不上传。截取的一瞬间悬浮窗会把自己排除在屏幕截图之外，录屏或共享屏幕时它可能偶尔闪一下。
-- 程序通过全局键盘监听识别快捷键。源码中的监听回调仅用于 Ctrl 手势判断，不实现键盘日志功能。
-- 仓库忽略真实配置、虚拟环境、构建目录和日志。提交前仍应自行检查，`.gitignore` 不会撤回已经提交过的秘密。
-- 如果密钥意外公开，请立即在服务商控制台撤销并更换，不要只删除文件。
-
-## 自行修改
-
-主要逻辑在 `translator.py`，不需要额外前端框架。
-
-| 位置 | 可修改内容 |
-| --- | --- |
-| `MODEL` / `DEFAULT_BASE_URL` | 默认的模型 ID 和接口地址（用户可在“更多设置”里覆盖） |
-| `DOUBLE_CLICK_INTERVAL` / `MAX_HOLD` | 双击时间间隔和长按过滤阈值 |
-| `request_translation()` | 提示词、输出长度和请求参数 |
-| `detect_lang()` | 语言判断规则 |
-| `speak_text()` | 朗读声音 |
-| `PopupManager` / 颜色常量 | 悬浮窗布局、颜色与交互 |
-| `GLASS_*` 常量 / `GLASS_PRESETS` | 玻璃的默认样式和预设；`[glass]` 配置里保存的值会覆盖默认值 |
-| `render_glass_background()` / `render_glass_popup()` | 玻璃的绘制方式：模糊、饱和度、边缘折射、高光和文字 |
-
-“更多设置”只支持 OpenAI 兼容的 Chat Completions 接口（`Authorization: Bearer` 鉴权，返回 `choices[0].message.content`）。其他格式的服务商需要修改 `request_translation()` 的鉴权和请求/响应格式。
-
-安装依赖后可在 Windows 上运行不访问真实翻译接口的单元测试：
-
-```powershell
-.\.venv\Scripts\python.exe -m unittest discover -s tests -v
-.\.venv\Scripts\python.exe -m pip check
-```
-
-## 打包为 EXE
-
-先运行 `setup.bat`，再双击 `build.bat`。也可以在 PowerShell 运行：
-
-```powershell
-.\build.bat
-```
-
-PyInstaller 参数直接写在 `build.bat` 中，输出单文件 `releases\translator.exe`。构建缓存和自动生成的 spec 文件位于 `build-public\`，不会覆盖旧的 `dist\`。接收 EXE 的人不需要安装 Python，但仍需要网络和自己的 API Key。
-
-分发时携带 `LICENSE` 和 `assets/fonts/OFL.txt`，并保留第三方依赖所需的许可声明，**不要携带 `translator_config.ini`**。自行构建的 EXE 未进行代码签名，Windows 可能显示未知发布者提示；请核实来源，不要关闭安全防护。
-
-## 已知限制与排错
-
-- 没有 OCR，不能直接翻译图片、扫描件或不可复制的文字。
-- 语言判断是简单规则：含常用中文汉字时按中文处理，否则按英文处理；不是通用多语言检测器。
-- 玻璃效果跟随“设置 > 个性化 > 颜色 > 透明效果”开关；关闭时悬浮窗使用不透明的深色主题，可以选中部分译文复制。Windows 10 2004 之前的版本无法在悬浮窗显示后重新截取背后画面，玻璃不会跟着背景变化。
-- 当前接口输出上限为 512 tokens，悬浮窗高度也有限，适合短句和段落，不适合整篇长文。
-- API 报错时检查密钥、模型权限、额度和网络；朗读无声时检查网络和系统音量，当前版本不会显示详细的朗读错误。
-- 在管理员权限运行的应用中，普通权限的工具可能无法模拟复制。应优先在普通权限应用中使用，不建议为了翻译长期以管理员身份运行。
-- 同时运行多个副本、连续快速发起多个翻译请求可能导致监听或弹窗冲突，请一次只运行一个副本。
-- 启动失败时先使用 `start.bat` 查看报错，`debug_setup.bat` 可检查 Python 和依赖环境。
-
-## 参与贡献
-
-欢迎 Fork 后自行修改，也欢迎通过 Issue 反馈问题或提交 Pull Request。请先阅读 [CONTRIBUTING.md](CONTRIBUTING.md)，提交时不要包含真实密钥、个人选中文本或配置文件。
-
-## 许可证
-
-项目源码采用 [MIT License](LICENSE)，允许使用、修改和分发，需保留版权及许可声明。第三方依赖和在线服务分别遵循各自的许可及服务条款。
-
-设置窗口使用的字体是[站酷快乐体（ZCOOL KuaiLe）](https://github.com/googlefonts/zcool-kuaile)，位于 `assets/fonts/`，采用 [SIL Open Font License 1.1](assets/fonts/OFL.txt)，打包时会一并放进 EXE。
+项目采用 MIT License，第三方组件和在线服务遵循各自条款。参见 [CONTRIBUTING.md](CONTRIBUTING.md)。
