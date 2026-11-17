@@ -61,3 +61,11 @@
 在同一签名安装应用的 stderr 诊断中重复捕获：`PopupManager._poll → _drain_messages → _show → position` 抛出 `ValueError: Unknown format code 'd' for object of type 'float'`。选择拖拽坐标来自 pynput，可以为小数；旧 choose_popup_position 原样返回小数，position 使用 `f'{x:+d}{y:+d}'`。窗口已经创建并插入 loading，但 _show 未返回，request_id 未绑定；后续 source/result 被忽略。这解释了没有工作线程仍停在 loading 的采样结果。
 
 这不是中文识别错误，语言差异只是触发时选区坐标不同的表象。此前焦点竞态、读取超时和队列重入是风险排查与防护，尚无证据证明是本次真实失败的根因；以本节定位异常为准。现统一把屏幕位置 round 为整数，并对最终 Tk geometry 边界再转换；拖拽位置同样处理。新增带负坐标、小数边界、中文 source 和英文 result 的真实 Tk 队列回归，验证完整浮窗渲染。
+
+## 输入原文行语言入口与首次热键主窗
+
+移除固定“中英互译”标签，主窗和浮窗都将 LanguageControls 放在“输入原文”同一行。实机发现即使 Tk Menubutton 指定 flat/borderwidth=0，Aqua 仍绘制原生外框；最终采用 YikeButton 文字入口 + tk.Menu，下拉入口无背景和灰框，带小三角，保留语言实际选择和交换。最终安装截图已核对。
+
+主窗口从根 Tk 拆成按需创建的 Toplevel；隐藏根窗口仅作为菜单、监听器和浮窗宿主。状态变量独立于主窗，不因热键监听而创建手动编辑器。Dock/“打开译刻”显式创建/恢复主窗。
+
+用户第一次实测表明只拆根窗口仍会出现主窗，因此不能将该结构调整单独报告为实机解决。随后对 reopen 通道增加来源时序隔离：记录热键触发和浮窗映射阶段，ReopenApplication 入队保留事件时刻/是否处于映射；映射期间或热键后1.5秒内的系统 reopen 不作为主窗请求；菜单“打开译刻”直接 main 不受抑制。边界：在热键后1.5秒内立即点击 Dock 的 reopen 也可能被忽略，稍后点击或使用菜单可以打开。后续更精确区分 AppleEvent 来源需进一步实机证据。

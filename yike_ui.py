@@ -39,12 +39,19 @@ class LanguageControls(tk.Frame):
         current = backend.language_choices()
         self.source = tk.StringVar(value=self.source_names[current['source_lang']])
         self.target = tk.StringVar(value=self.target_names[current['target_lang']])
+        self.controls = []
         for variable, names in ((self.source, self.source_names), (self.target, self.target_names)):
             if variable is self.target:
-                button(self, '⇄', swap, compact=True).pack(side='left', padx=8)
-            control = ttk.Combobox(self, textvariable=variable, values=list(names.values()), state='readonly', width=10)
-            control.pack(side='left', fill='x', expand=True)
-            control.bind('<<ComboboxSelected>>', lambda e: self.select(changed))
+                button(self, '⇄', swap, compact=True).pack(side='left', padx=4)
+            control = button(self, variable.get()+' ▾', None)
+            menu = tk.Menu(control, tearoff=False)
+            for title in names.values():
+                menu.add_radiobutton(label=title, variable=variable, value=title,
+                                     command=lambda: self.select(changed))
+            control.command = lambda c=control, m=menu: m.tk_popup(c.winfo_rootx(), c.winfo_rooty()+c.winfo_height())
+            variable.trace_add('write', lambda *args, v=variable, c=control: c.config(text=v.get()+' ▾'))
+            control.pack(side='left')
+            self.controls.append(control)
 
     def values(self):
         return {'source_lang': next(k for k, v in self.source_names.items() if v == self.source.get()),
@@ -64,7 +71,7 @@ class LanguageControls(tk.Frame):
 
 
 class MainWindow:
-    def __init__(self, root, backend, settings):
+    def __init__(self, root, backend, settings, status=None, input_status=None):
         self.root, self.backend = root, backend
         root.title('译刻 Yike')
         root.geometry('680x520')
@@ -78,8 +85,6 @@ class MainWindow:
         header.pack(fill='x')
         label(header, '译刻', 22, bold=True).pack(side='left')
         button(header, '设置…', settings).pack(side='right')
-        self.languages = LanguageControls(self.body, backend, self.language_changed, self.swap_languages)
-        self.languages.pack(fill='x', pady=8)
         self.panes = tk.PanedWindow(self.body, orient='vertical', bg=P['bg'],
                                     borderwidth=0, relief='flat', sashwidth=8,
                                     sashrelief='flat', showhandle=False, opaqueresize=True,
@@ -89,7 +94,11 @@ class MainWindow:
         result_panel = tk.Frame(self.panes, bg=P['bg'])
         self.panes.add(source_panel, minsize=140, stretch='always')
         self.panes.add(result_panel, minsize=80, stretch='always')
-        label(source_panel, '输入原文 · 中英互译').pack(anchor='w')
+        source_header = tk.Frame(source_panel, bg=P['bg'])
+        source_header.pack(fill='x')
+        label(source_header, '输入原文').pack(side='left', padx=(0, 8))
+        self.languages = LanguageControls(source_header, backend, self.language_changed, self.swap_languages)
+        self.languages.pack(side='left')
         self.source = text_area(source_panel, 5)
         actions = tk.Frame(source_panel, bg=P['bg'])
         actions.pack(fill='x')
@@ -98,9 +107,9 @@ class MainWindow:
         button(actions, '复制译文', self.copy).pack(side='right')
         self.result = text_area(result_panel, 6)
         self.result.config(state='disabled')
-        self.status = tk.StringVar(value='请先在设置 → 模型中保存 API Key。' if not backend.API_KEY else '就绪')
+        self.status = status if status is not None else tk.StringVar(value='请先在设置 → 模型中保存 API Key。' if not backend.API_KEY else '就绪')
         tk.Label(self.body, textvariable=self.status, bg=P['bg'], fg=P['muted'], wraplength=620, anchor='w').pack(fill='x')
-        self.input_status = tk.StringVar(value='正在启动快捷键监听…')
+        self.input_status = input_status if input_status is not None else tk.StringVar(value='正在启动快捷键监听…')
         tk.Label(self.body, textvariable=self.input_status, bg=P['bg'], fg=P['muted'], wraplength=620, anchor='w').pack(fill='x')
         self.outcomes = queue.Queue()
         self.generation = 0

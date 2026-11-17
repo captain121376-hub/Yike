@@ -588,6 +588,8 @@ MAX_HOLD = 0.35
 
 from yike_gesture import DoubleTap
 _gesture = DoubleTap()
+_last_hotkey_trigger = float('-inf')
+_popup_transition = False
 
 
 def on_key_press(key):
@@ -601,7 +603,9 @@ def on_key_press(key):
 
 
 def on_key_release(key):
+    global _last_hotkey_trigger
     if not _simulating and _gesture.event(key, False, hotkey_keys(_hotkey_modifier), _double_click_interval, time.monotonic()):
+        _last_hotkey_trigger = time.monotonic()
         threading.Thread(target=translation_worker, daemon=True).start()
 
 
@@ -701,6 +705,15 @@ class PopupManager:
         self.request_id = None
 
     def _show(self, text, placeholder, x, y, selection_bounds=None):
+        global _popup_transition, _last_hotkey_trigger
+        _popup_transition = True
+        try:
+            self._build_popup(text, placeholder, x, y, selection_bounds)
+        finally:
+            _popup_transition = False
+            _last_hotkey_trigger = time.monotonic()
+
+    def _build_popup(self, text, placeholder, x, y, selection_bounds=None):
         from yike_ui import label, button, LanguageControls
         self.close()
         self._original = text
@@ -734,8 +747,11 @@ class PopupManager:
         self.pin = button(header, '固定', self.toggle_pin)
         self.pin.pack(side='right', padx=(0, 8))
         tk.Frame(body, bg=PALETTE['border'], height=1).pack(fill='x', pady=(0, 16))
-        self.languages = LanguageControls(body, sys.modules[__name__], self.retranslate, self.swap_languages)
-        self.languages.pack(fill='x', pady=(0, 8))
+        source_header = tk.Frame(body, bg=PALETTE['bg'])
+        source_header.pack(fill='x', pady=(0, 8))
+        label(source_header, '输入原文', 12).pack(side='left', padx=(0, 6))
+        self.languages = LanguageControls(source_header, sys.modules[__name__], self.retranslate, self.swap_languages)
+        self.languages.pack(side='left')
         self.direction = label(body, translation_direction(text, **self.languages.values()), 12, PALETTE['muted'])
         self.direction.pack(anchor='w', pady=(0, 12))
         source = self.source = label(body, text if len(text) <= 240 else text[:240]+'…', 13,
@@ -958,8 +974,12 @@ class Application:
         self.root = root
         self.commands = queue.Queue()
         self.editor = None
-        self.main_window = MainWindow(root, sys.modules[__name__], self.settings)
-        root.createcommand('::tk::mac::ReopenApplication', lambda: self.commands.put('main'))
+        self.main_window = None
+        self.status = tk.StringVar(master=root, value='请先配置 API Key。' if not API_KEY else '就绪')
+        self.input_status = tk.StringVar(master=root, value='正在启动快捷键监听…')
+        root.bind('<Map>', lambda event: root.withdraw() if event.widget is root else None)
+        root.protocol('WM_DELETE_WINDOW', root.withdraw)
+        root.createcommand('::tk::mac::ReopenApplication', self.reopen)
         root.createcommand('::tk::mac::ShowPreferences', lambda: self.commands.put('settings'))
         root.createcommand('::tk::mac::Quit', lambda: self.commands.put('quit'))
         root.bind_all('<Command-comma>', lambda e: self.settings())
@@ -988,12 +1008,23 @@ class Application:
         update_appearance(self.root, _read_config().get('settings', 'display_mode', fallback='system'))
         self.root.after(1500, self.appearance_tick)
 
+    def reopen(self):
+        # Cocoa can deliver reopen while Tk maps the first selection panel.
+        # Never interpret that activation as a request for the manual editor.
+        self.commands.put(('reopen', time.monotonic(), _popup_transition))
+
     def show(self):
-        self.root.deiconify()
-        self.root.state('normal')
-        self.root.lift()
+        from yike_ui import MainWindow
+        if self.main_window is None or not self.main_window.root.winfo_exists():
+            window = tk.Toplevel(self.root)
+            self.main_window = MainWindow(window, sys.modules[__name__], self.settings,
+                                          self.status, self.input_status)
+        window = self.main_window.root
+        window.deiconify()
+        window.state('normal')
+        window.lift()
         AppKit.NSApplication.sharedApplication().activateIgnoringOtherApps_(True)
-        self.root.focus_force()
+        window.focus_force()
 
     def settings(self):
         from yike_ui import SettingsWindow
@@ -1011,6 +1042,11 @@ class Application:
         try:
             while True:
                 command = self.commands.get_nowait()
+                if isinstance(command, tuple) and command[0] == 'reopen':
+                    _, triggered_at, during_popup = command
+                    if during_popup or triggered_at - _last_hotkey_trigger < 1.5:
+                        continue
+                    command = 'main'
                 if command == 'quit':
                     self.root.quit()
                     return
@@ -1045,16 +1081,16 @@ def main():
     # Missing credentials must not prevent the app or hotkey service starting.
     app = Application(root)
     update_appearance(root, _read_config().get('settings', 'display_mode', fallback='system'))
-    inputs = InputService(root, app.main_window.input_status)
+    inputs = InputService(root, app.input_status)
     # Start as a quiet selection utility; Dock/menu explicitly opens the editor.
     root.withdraw()
     if not API_KEY or credential_error:
         app.settings()
     if credential_error:
-        app.main_window.status.set(credential_error)
+        app.status.set(credential_error)
     icon = app.icon
     popups = PopupManager(root)
-    popups.status = app.main_window.status
+    popups.status = app.status
     try:
         root.mainloop()
     finally:
