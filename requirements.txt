@@ -6,3 +6,4 @@ Pillow==13.0.0
 edge-tts==7.3.1
 pyobjc-framework-Cocoa==13.0
 pyobjc-framework-Quartz==13.0
+pyobjc-framework-Security==13.0

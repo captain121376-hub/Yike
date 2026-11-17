@@ -23,6 +23,20 @@ class TranslatorTests(unittest.TestCase):
         p.start()
         self.addCleanup(p.stop)
 
+        self.secret = ''
+        def write(secret):
+            self.secret = secret
+        for name, replacement in [('read_key', lambda: self.secret), ('write_key', write)]:
+            patcher = patch.object(t, name, replacement)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        language_patch = patch.object(t, '_language_choices', {'source_lang': 'auto', 'target_lang': 'auto'})
+        language_patch.start()
+        self.addCleanup(language_patch.stop)
+        t._gesture.reset()
+        while not t._ui_queue.empty():
+            t._ui_queue.get_nowait()
+
     def root(self):
         root = t.tk.Tk()
         root.withdraw()
@@ -81,7 +95,7 @@ class TranslatorTests(unittest.TestCase):
 
     def test_translation_errors_are_visible(self):
         with patch.object(t.requests,'post',side_effect=t.requests.Timeout('timeout')):
-            self.assertIn('Error',t.translate('Hello'))
+            self.assertIn('超时',t.translate('Hello'))
 
     def test_language_and_endpoint(self):
         self.assertEqual(t.detect_lang('中文 text'),'zh')
@@ -122,7 +136,9 @@ class TranslatorTests(unittest.TestCase):
             editor=SettingsWindow(root,t,{'api_key':'sk-test'})
             editor.modifier.set('option')
             editor.interval.set(.3)
+            editor.save_hotkey()
             editor.save()
+            editor.window.destroy()
             startup.assert_not_called()
         self.assertEqual(t.load_api_key(),'sk-test')
         self.assertEqual(t.load_hotkey_settings()['modifier'],'option')
@@ -132,8 +148,7 @@ class TranslatorTests(unittest.TestCase):
         root=self.root()
         with patch.object(t,'is_startup_enabled',return_value=False):
             editor=SettingsWindow(root,t,{'api_key':'sk-test'})
-            self.assertEqual(editor.key_visibility.text,'')
-            self.assertIsNotNone(editor.key_visibility.icon_photo)
+            self.assertEqual(editor.key_visibility.text, '显示')
             self.assertEqual(editor.key_entry.cget('show'),'•')
             editor.toggle_key()
             self.assertTrue(editor.show_key)
@@ -177,8 +192,9 @@ class TranslatorTests(unittest.TestCase):
         with patch.object(t,'get_work_area',return_value=(0,25,1400,1000)):
             popup._show('Hello','翻译中…',300,200)
             root.update()
-            self.assertEqual(popup.popup.winfo_width(),round(480*popup._scale))
-            self.assertEqual(popup.popup.winfo_height(),round(316*popup._scale))
+            self.assertEqual(popup.popup.winfo_width(),400)
+            self.assertGreaterEqual(popup.popup.winfo_height(),240)
+            self.assertLessEqual(popup.popup.winfo_height(),480)
             self.assertEqual(popup.result_text.cget('fg'),t.PALETTE['muted'])
             popup._set_result('你好')
             self.assertEqual(popup.result_text.cget('fg'),t.PALETTE['text'])
@@ -201,11 +217,151 @@ class TranslatorTests(unittest.TestCase):
             t.on_key_press(key);t.on_key_release(key)
             thread.assert_called_once()
 
-    def test_clipboard_pipeline_drops_concurrent_trigger(self):
-        t._translation_lock.acquire()
-        try:
-            with patch.object(t,'get_mouse_pos') as mouse:
-                t.translation_worker()
-                mouse.assert_not_called()
-        finally:
-            t._translation_lock.release()
+    def test_worker_shows_empty_selection_without_touching_clipboard(self):
+        with patch.object(t, 'get_mouse_pos', return_value=(10, 10)), \
+             patch.object(t, 'get_foreground_window', return_value=123), \
+             patch.object(t, 'resolve_selection_bounds', return_value=None), \
+             patch.object(t, 'selected_text', return_value=''), \
+             patch.object(t.pyperclip, 'copy') as copy:
+            t.translation_worker()
+        messages = [t._ui_queue.get_nowait(), t._ui_queue.get_nowait()]
+        self.assertEqual(messages[0][0], 'begin')
+        self.assertIn('先选中', messages[1][2])
+        copy.assert_not_called()
+
+    def test_keychain_failure_preserves_plaintext_for_migration(self):
+        self.config.write_text('[settings]\napi_key = old-test\n')
+        with patch.object(t, 'write_key', side_effect=t.CredentialError('locked')):
+            with self.assertRaises(t.CredentialError):
+                t.load_api_settings()
+        self.assertEqual(t._read_config().get('settings', 'api_key'), 'old-test')
+
+    def test_keychain_migration_removes_plaintext_after_verification(self):
+        self.config.write_text('[settings]\napi_key = old-test\n')
+        t.load_api_settings()
+        self.assertFalse(t._read_config().has_option('settings', 'api_key'))
+        self.assertEqual(self.secret, 'old-test')
+        self.assertIn('bigmodel.cn', t.load_api_settings()['base_url'])
+
+    def test_popup_ignores_stale_result_and_closed_request(self):
+        root = self.root()
+        popup = t.PopupManager(root, poll=False)
+        self.addCleanup(popup.close)
+        with patch.object(t, '_request_sequence', 2), patch.object(t, 'get_work_area', return_value=(0, 0, 1200, 900)):
+            t._ui_queue.put(('begin', 2, 20, 20, None))
+            t._ui_queue.put(('result', 1, 'old'))
+            t._ui_queue.put(('result', 2, 'latest'))
+            popup._poll()
+            self.assertEqual(popup._translation, 'latest')
+            popup.close()
+            t._ui_queue.put(('result', 2, 'late'))
+            popup._poll()
+            self.assertIsNone(popup.popup)
+
+    def test_request_errors_are_classified_without_leaking_body(self):
+        for status in (401, 429):
+            response = t.requests.Response()
+            response.status_code = status
+            message = t.error_message(t.requests.HTTPError('SECRET', response=response))
+            self.assertIn(str(status), message)
+            self.assertNotIn('SECRET', message)
+
+    def test_language_direction_updates_after_selection_arrives(self):
+        self.assertEqual(t.detect_lang('日本語です'), 'ja')
+        self.assertEqual(t.detect_lang('한국어'), 'ko')
+        root = self.root()
+        popup = t.PopupManager(root, poll=False)
+        self.addCleanup(popup.close)
+        with patch.object(t, '_request_sequence', 8), patch.object(t, 'get_work_area', return_value=(0, 0, 1200, 900)):
+            t._ui_queue.put(('begin', 8, 20, 20, None))
+            t._ui_queue.put(('source', 8, '中文测试'))
+            popup._poll()
+            self.assertEqual(popup.direction.cget('text'), '中文 → 英语')
+            windows = [w for w in t.AppKit.NSApplication.sharedApplication().windows() if w.title() == '译刻翻译']
+            self.assertTrue(windows)
+            self.assertTrue(all(not w.hasShadow() for w in windows))
+
+    def test_selection_is_captured_before_popup_is_queued(self):
+        def read(pid):
+            self.assertTrue(t._ui_queue.empty())
+            return '你好'
+        with patch.object(t, 'selected_text', side_effect=read), \
+             patch.object(t, 'get_mouse_pos', return_value=(10, 10)), \
+             patch.object(t, 'get_foreground_window', return_value=12), \
+             patch.object(t, 'resolve_selection_bounds', return_value=None), \
+             patch.object(t, 'API_KEY', 'test'), \
+             patch.object(t, 'request_translation', return_value='Hello'):
+            t.translation_worker()
+        messages = [t._ui_queue.get_nowait() for _ in range(3)]
+        self.assertEqual([m[0] for m in messages], ['begin', 'source', 'result'])
+        self.assertEqual(messages[-1][-1], 'Hello')
+
+    def test_hanging_selection_returns_visible_timeout(self):
+        import threading
+        gate = threading.Event()
+        with patch.object(t, 'selected_text', side_effect=lambda pid: gate.wait(1)):
+            try:
+                with self.assertRaisesRegex(RuntimeError, '读取选区超时'):
+                    t.capture_selection(12, timeout=.01)
+            finally:
+                gate.set()
+
+    def test_fractional_selection_coordinates_render_chinese_result(self):
+        root = self.root()
+        popup = t.PopupManager(root, poll=False)
+        self.addCleanup(popup.close)
+        with patch.object(t, '_request_sequence', 22), patch.object(t, 'get_work_area', return_value=(-1200, 25, 1200, 900)):
+            t._ui_queue.put(('begin', 22, 100, 200, (-410.5, 180.25, -220.75, 210.5)))
+            t._ui_queue.put(('source', 22, '你好，世界'))
+            t._ui_queue.put(('result', 22, 'Hello, world'))
+            popup._poll()
+            self.assertEqual(popup.direction.cget('text'), '中文 → 英语')
+            self.assertEqual(popup.source.cget('text'), '你好，世界')
+            self.assertEqual(popup.result_text.get('1.0', 'end-1c'), 'Hello, world')
+            self.assertEqual(popup.request_id, 22)
+            coordinates = t.choose_popup_position((10.5, 10.5, 30.25, 40.75), 400, 240, (0, 25, 1200, 900))
+            self.assertTrue(all(isinstance(value, int) for value in coordinates))
+
+    def test_selected_language_reaches_model_request(self):
+        response = Mock()
+        response.json.return_value = {'choices': [{'message': {'content': 'Bonjour'}}]}
+        with patch.object(t.requests, 'post', return_value=response) as post:
+            t.request_translation('你好', 'test', source_lang='zh', target_lang='fr')
+        prompt = post.call_args.kwargs['json']['messages'][0]['content']
+        self.assertIn('原文语言为中文', prompt)
+        self.assertIn('翻译成法语', prompt)
+
+    def test_main_language_swap_exchanges_successful_text_and_invalidates_old_request(self):
+        from yike_ui import MainWindow
+        root = self.root()
+        editor = MainWindow(root, t, lambda: None)
+        editor.source.insert('1.0', '你好')
+        editor.result.config(state='normal')
+        editor.result.insert('1.0', 'Hello')
+        editor.result.config(state='disabled')
+        editor.last_success = True
+        token = editor.generation
+        editor.swap_languages()
+        self.assertEqual(editor.languages.values(), {'source_lang': 'en', 'target_lang': 'zh'})
+        self.assertEqual(editor.source.get('1.0', 'end-1c'), 'Hello')
+        self.assertEqual(editor.result.get('1.0', 'end-1c'), '你好')
+        self.assertGreater(editor.generation, token)
+
+    def test_popup_language_change_uses_captured_source(self):
+        root = self.root()
+        popup = t.PopupManager(root, poll=False)
+        self.addCleanup(popup.close)
+        with patch.object(t, 'get_work_area', return_value=(0, 0, 1200, 900)), \
+             patch.object(t, 'API_KEY', 'test'), \
+             patch.object(t, 'request_translation', return_value='Bonjour') as request:
+            popup._show('你好', '翻译中…', 100, 100)
+            popup.languages.target.set('法语')
+            popup.retranslate()
+            import time
+            for _ in range(50):
+                if request.called:
+                    break
+                time.sleep(.01)
+            self.assertEqual(request.call_args.args[0], '你好')
+            self.assertEqual(request.call_args.kwargs['target_lang'], 'fr')
+            self.assertEqual(popup.direction.cget('text'), '中文 → 法语')

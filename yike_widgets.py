@@ -32,6 +32,7 @@ class YikeButton(tk.Canvas):
         self.command = command
         self.button_state = kwargs.pop('state', 'normal')
         self.hovered = self.pressed = False
+        self.keyboard_focus = False
         self.button_font = kwargs.pop('font', ('TkDefaultFont', -13))
         family, size, *weight = self.button_font
         self.button_font = (family, -abs(size), *weight)
@@ -42,17 +43,22 @@ class YikeButton(tk.Canvas):
         font = tkfont.Font(master, font=self.button_font)
         self.unit = master.winfo_fpixels('1i')/96
         width = (28 if compact else max(64, font.measure(text)/self.unit+24))*self.unit
-        super().__init__(master, bg=bg, width=round(width), height=round(28*self.unit),
+        super().__init__(master, bg=bg, width=round(width), height=round(34*self.unit),
                          highlightthickness=0, borderwidth=0, takefocus=True, **kwargs)
         self.bind('<Configure>', lambda e=None: self.draw())
         self.bind('<Enter>', lambda e=None: self._hover(True))
         self.bind('<Leave>', lambda e=None: self._hover(False))
         self.bind('<ButtonPress-1>', self._press)
         self.bind('<ButtonRelease-1>', self._release)
-        self.bind('<FocusIn>', lambda e=None: self.draw())
+        self.bind('<FocusIn>', self._focus_in)
         self.bind('<FocusOut>', lambda e=None: self.draw())
         self.bind('<space>', lambda e=None: self.invoke())
         self.bind('<Return>', self._key)
+        self.draw()
+
+    def _focus_in(self, event):
+        if not self.pressed:
+            self.keyboard_focus = True
         self.draw()
 
     def _key(self, event):
@@ -67,8 +73,9 @@ class YikeButton(tk.Canvas):
 
     def _press(self, event):
         if self.button_state != 'disabled':
-            self.focus_set()
+            self.keyboard_focus = False
             self.pressed = True
+            self.focus_set()
             self.draw()
 
     def _release(self, event):
@@ -115,22 +122,22 @@ class YikeButton(tk.Canvas):
         disabled = self.button_state == 'disabled'
         fill = p['accent'] if self.primary and not disabled else p['surface']
         if (self.hovered or self.pressed) and not disabled:
-            fill = p['selection'] if self.primary else p['border']
+            fill = p['selection'] if self.primary else p['surface']
         ink = p['muted'] if disabled else ('white' if self.primary else p['text'])
         if not self.plain or self.hovered or self.pressed:
-            rounded_rect(self, (2, 2, w-2, h-2), 7*self.unit, fill=fill, outline='')
-        if self.focus_get() is self:
+            rounded_rect(self, (2, 2, w-2, h-2), 9*self.unit, fill=fill, outline='')
+        if self.keyboard_focus and self.focus_get() is self:
             rounded_rect(self, (1, 1, w-1, h-1), 8*self.unit,
                          fill='', outline=p['accent'], width=1)
         if self.icon_photo:
             if self.text:
                 self.create_image(14, h/2, image=self.icon_photo, anchor='w')
             else:
-                self.create_image(w/2, h/2+(1 if self.pressed else 0),
+                self.create_image(w/2, h/2,
                                   image=self.icon_photo, anchor='center')
         if self.text:
             self.create_text(44 if self.align == 'left' else w/2,
-                             h/2+(1 if self.pressed else 0), text=self.text,
+                             h/2, text=self.text,
                              anchor='w' if self.align == 'left' else 'center',
                              font=self.button_font, fill=ink)
-        super().configure(cursor='arrow' if disabled else 'hand2')
+        super().configure(cursor='arrow')

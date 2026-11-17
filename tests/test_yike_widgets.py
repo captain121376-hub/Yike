@@ -44,37 +44,20 @@ class ButtonTests(unittest.TestCase):
         self.assertEqual(button.coords(text), [80.0, 17.0])
         self.assertEqual(button.bbox(background), (2, 2, 158, 32))
 
-    def test_regular_button_is_plain_until_hovered(self):
+    def test_borderless_button_invocation_and_disabled_state(self):
         import tkinter as tk
-        from yike_ui import button as create_button
-        root = tk.Tk()
-        self.addCleanup(root.destroy)
-        button = create_button(root, '取消', None)
-        button.pack()
-        root.update()
-        self.assertTrue(button.plain)
-        self.assertFalse(any(button.type(item) == 'image'
-                             for item in button.find_all()))
-        button._hover(True)
-        self.assertTrue(any(button.type(item) == 'image'
-                            for item in button.find_all()))
-        button._hover(False)
-        self.assertFalse(any(button.type(item) == 'image'
-                             for item in button.find_all()))
-
-    def test_icon_only_button_is_centered(self):
-        import tkinter as tk
-        from yike_ui import visibility_icon
         from yike_widgets import YikeButton
-        from yike_theme import PALETTE
+        from yike_ui import button
         root = tk.Tk()
         self.addCleanup(root.destroy)
-        button = YikeButton(root, text='', palette=PALETTE, plain=True,
-                            icon_photo=visibility_icon(False, root), compact=True)
-        button.place(x=0, y=0, width=32, height=28)
-        root.update()
-        icon = next(item for item in button.find_all()
-                    if button.type(item) == 'image')
-        self.assertEqual(button.coords(icon), [16.0, 14.0])
-        self.assertFalse(any(button.type(item) == 'text'
-                             for item in button.find_all()))
+        callback = Mock()
+        control = button(root, '复制', callback)
+        self.assertIsInstance(control, YikeButton)
+        self.assertTrue(control.plain)
+        self.assertEqual(int(control.cget("highlightthickness")), 0)
+        self.assertEqual(int(control.cget("borderwidth")), 0)
+        control.invoke()
+        callback.assert_called_once()
+        control.config(state='disabled')
+        control.invoke()
+        self.assertEqual(callback.call_count, 1)

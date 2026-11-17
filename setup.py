@@ -33,9 +33,15 @@ OPTIONS = {
         'edge_tts.util',
         'pynput.keyboard._darwin',
         'pynput.mouse._darwin',
-        # Python 3.15 中 math 模块在运行时动态 import 的整数数学扩展，
-        # py2app 静态分析漏掉，需显式带上。
-        '_math_integer',
+        # 显式包含安全存储、窗口与输入等运行时加载模块。
+        'Security',
+        'Quartz',
+        'yike_ui',
+        'yike_security',
+        'yike_gesture',
+        'yike_input',
+        'yike_languages',
+        'yike_smoke',
     ],
     'resources': ['assets'],
     'excludes': ['pytest', 'unittest'],
@@ -43,11 +49,11 @@ OPTIONS = {
         'CFBundleName': 'Yike',
         'CFBundleDisplayName': '译刻 Yike',
         'CFBundleIdentifier': 'com.doublectrl.translator',
-        'CFBundleShortVersionString': '1.0.1',
-        'CFBundleVersion': '1.0.1',
+        'CFBundleShortVersionString': '1.1.0',
+        'CFBundleVersion': '1.1.0',
         'LSMinimumSystemVersion': '11.0',
-        # 作为菜单栏应用运行（无 Dock 图标，符合托盘应用定位）
-        'LSUIElement': True,
+        # 普通 Dock 应用，同时保留菜单栏入口。
+        'LSUIElement': False,
         'NSAppleEventsUsageDescription':
             '译刻 Yike 需要控制其他应用以读取选中文本。',
     },
