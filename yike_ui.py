@@ -1,238 +1,334 @@
-"""Minimal macOS settings, matching design/yike-minimal-settings.svg."""
+"""Compact Tk macOS windows, native ttk controls, one monochrome palette."""
 import queue
 import threading
 import tkinter as tk
-from PIL import ImageTk, Image, ImageDraw
-from yike_theme import PALETTE as P, make_logo
-from yike_widgets import YikeButton, rounded_rect
+from tkinter import ttk
+from yike_theme import PALETTE as P
 
 FONT = 'SF Pro Text'
 
 
 def label(parent, text, size=13, color=None, bold=False, background=None, **kw):
     return tk.Label(parent, text=text, bg=background or parent.cget('bg'), fg=color or P['text'],
-                    font=(FONT, -size, 'bold' if bold else 'normal'), anchor='w', **kw)
+                    font=(FONT, size, 'bold' if bold else 'normal'), anchor='w', **kw)
 
 
 def button(parent, text, command, primary=False, **kw):
-    kw.setdefault('plain', not primary)
+    from yike_widgets import YikeButton
     return YikeButton(parent, text=text, command=command, palette=P,
-                      primary=primary, font=(FONT, -13), **kw)
+                      primary=primary, plain=not primary, font=(FONT, 13), **kw)
 
 
-def nav_icon(name, master):
-    image = Image.new('RGBA', (60, 60))
-    d = ImageDraw.Draw(image)
-    color = P['muted']
-    if name in ('general', 'appearance', 'about'):
-        d.ellipse((9, 9, 51, 51), outline=color, width=4)
-        if name == 'general':
-            d.ellipse((23, 23, 37, 37), outline=color, width=4)
-        elif name == 'appearance':
-            d.pieslice((9, 9, 51, 51), 90, 270, fill=color)
-        else:
-            d.line((30, 27, 30, 42), fill=color, width=4)
-            d.ellipse((28, 18, 32, 22), fill=color)
-    elif name == 'model':
-        d.rounded_rectangle((13, 13, 47, 47), 7, outline=color, width=4)
-        for offset in (22, 38):
-            for line in ((offset,5,offset,13),(offset,47,offset,55),
-                         (5,offset,13,offset),(47,offset,55,offset)):
-                d.line(line, fill=color, width=4)
-    else:
-        d.rounded_rectangle((6, 14, 54, 46), 6, outline=color, width=4)
-        for x in (16, 29, 42):
-            d.line((x, 24, x+3, 24), fill=color, width=4)
-        d.line((17, 36, 43, 36), fill=color, width=4)
-    return ImageTk.PhotoImage(image.resize((20,20), Image.Resampling.LANCZOS), master=master)
+def text_area(parent, height):
+    frame = tk.Frame(parent, bg=P['bg'])
+    text = tk.Text(frame, height=height, wrap='word', font=(FONT, 13), relief='flat', borderwidth=0, highlightthickness=1, highlightbackground=P['border'], highlightcolor=P['border'],
+                   bg=P['bg'], fg=P['text'], insertbackground=P['text'],
+                   selectbackground=P['selection'], selectforeground=P['on_accent'], padx=8, pady=8)
+    text.pack(fill='both', expand=True)
+    frame.pack(fill='both', expand=True, pady=8)
+    return text
 
 
-def visibility_icon(visible, master):
-    """Draw a monochrome eye; a slash indicates that the secret is hidden."""
-    image = Image.new('RGBA', (60, 60))
-    d = ImageDraw.Draw(image)
-    color = P['muted']
-    top = [(4, 30), (14, 20), (24, 15), (30, 14), (36, 15), (46, 20), (56, 30)]
-    bottom = [(56, 30), (46, 40), (36, 45), (30, 46), (24, 45), (14, 40), (4, 30)]
-    d.line(top, fill=color, width=4, joint='curve')
-    d.line(bottom, fill=color, width=4, joint='curve')
-    d.ellipse((25, 25, 35, 35), fill=color)
-    if not visible:
-        d.line((10, 10, 50, 50), fill=color, width=4)
-    return ImageTk.PhotoImage(image.resize((18, 18), Image.Resampling.LANCZOS), master=master)
+class LanguageControls(tk.Frame):
+    def __init__(self, parent, backend, changed, swap):
+        super().__init__(parent, bg=P['bg'])
+        from yike_languages import LANGUAGES
+        self.backend = backend
+        self.source_names = {'auto': '自动识别', **LANGUAGES}
+        self.target_names = {'auto': '自动匹配', **LANGUAGES}
+        current = backend.language_choices()
+        self.source = tk.StringVar(value=self.source_names[current['source_lang']])
+        self.target = tk.StringVar(value=self.target_names[current['target_lang']])
+        self.controls = []
+        for variable, names in ((self.source, self.source_names), (self.target, self.target_names)):
+            if variable is self.target:
+                button(self, '⇄', swap, compact=True).pack(side='left', padx=4)
+            control = button(self, variable.get()+' ▾', None)
+            menu = tk.Menu(control, tearoff=False)
+            for title in names.values():
+                menu.add_radiobutton(label=title, variable=variable, value=title,
+                                     command=lambda: self.select(changed))
+            control.command = lambda c=control, m=menu: m.tk_popup(c.winfo_rootx(), c.winfo_rooty()+c.winfo_height())
+            variable.trace_add('write', lambda *args, v=variable, c=control: c.config(text=v.get()+' ▾'))
+            control.pack(side='left')
+            self.controls.append(control)
+
+    def values(self):
+        return {'source_lang': next(k for k, v in self.source_names.items() if v == self.source.get()),
+                'target_lang': next(k for k, v in self.target_names.items() if v == self.target.get())}
+
+    def select(self, changed):
+        self.backend.set_language_choices(**self.values())
+        changed()
+
+    def swap(self, text):
+        from yike_languages import resolve_languages
+        values = self.values()
+        source, target = resolve_languages(text, values['source_lang'], values['target_lang'], self.backend.detect_lang)
+        self.source.set(self.source_names[target])
+        self.target.set(self.target_names[source])
+        self.backend.set_language_choices(**self.values())
+
+
+class MainWindow:
+    def __init__(self, root, backend, settings, status=None, input_status=None):
+        self.root, self.backend = root, backend
+        root.title('译刻 Yike')
+        root.geometry('680x520')
+        root.minsize(520, 440)
+        root.configure(bg=P['bg'])
+        root.protocol('WM_DELETE_WINDOW', root.withdraw)
+        root.bind('<Command-w>', lambda e: root.withdraw())
+        self.body = tk.Frame(root, bg=P['bg'], padx=24, pady=16)
+        self.body.pack(fill='both', expand=True)
+        header = tk.Frame(self.body, bg=P['bg'])
+        header.pack(fill='x')
+        label(header, '译刻', 22, bold=True).pack(side='left')
+        button(header, '设置…', settings).pack(side='right')
+        self.panes = tk.PanedWindow(self.body, orient='vertical', bg=P['bg'],
+                                    borderwidth=0, relief='flat', sashwidth=8,
+                                    sashrelief='flat', showhandle=False, opaqueresize=True,
+                                    sashcursor='sb_v_double_arrow')
+        self.panes.pack(fill='both', expand=True, pady=(8, 0))
+        source_panel = tk.Frame(self.panes, bg=P['bg'])
+        result_panel = tk.Frame(self.panes, bg=P['bg'])
+        self.panes.add(source_panel, minsize=140, stretch='always')
+        self.panes.add(result_panel, minsize=80, stretch='always')
+        source_header = tk.Frame(source_panel, bg=P['bg'])
+        source_header.pack(fill='x')
+        label(source_header, '输入原文').pack(side='left', padx=(0, 8))
+        self.languages = LanguageControls(source_header, backend, self.language_changed, self.swap_languages)
+        self.languages.pack(side='left')
+        self.source = text_area(source_panel, 5)
+        actions = tk.Frame(source_panel, bg=P['bg'])
+        actions.pack(fill='x')
+        button(actions, '翻译', self.translate).pack(side='left')
+        button(actions, '取消', self.cancel).pack(side='left', padx=8)
+        button(actions, '复制译文', self.copy).pack(side='right')
+        self.result = text_area(result_panel, 6)
+        self.result.config(state='disabled')
+        self.status = status if status is not None else tk.StringVar(value='请先在设置 → 模型中保存 API Key。' if not backend.API_KEY else '就绪')
+        tk.Label(self.body, textvariable=self.status, bg=P['bg'], fg=P['muted'], wraplength=620, anchor='w').pack(fill='x')
+        self.input_status = input_status if input_status is not None else tk.StringVar(value='正在启动快捷键监听…')
+        tk.Label(self.body, textvariable=self.input_status, bg=P['bg'], fg=P['muted'], wraplength=620, anchor='w').pack(fill='x')
+        self.outcomes = queue.Queue()
+        self.generation = 0
+        self.last_success = False
+        self.poll()
+
+    def language_changed(self):
+        self.generation += 1
+        self.last_success = False
+        self.status.set('语言已切换，点击翻译。')
+
+    def swap_languages(self):
+        original = self.source.get('1.0', 'end-1c')
+        translated = self.result.get('1.0', 'end-1c')
+        self.languages.swap(original)
+        if self.last_success and translated:
+            self.source.delete('1.0', 'end')
+            self.source.insert('1.0', translated)
+            self.result.config(state='normal')
+            self.result.delete('1.0', 'end')
+            self.result.insert('1.0', original)
+            self.result.config(state='disabled')
+        self.language_changed()
+
+    def cancel(self):
+        self.generation += 1
+        self.status.set('已取消显示本次结果；后台连接将按超时结束。')
+
+    def translate(self):
+        text = self.source.get('1.0', 'end-1c').strip()
+        if not text or not self.backend.API_KEY:
+            self.status.set('请输入原文。' if not text else '请先在设置 → 模型中保存 API Key。')
+            return
+        self.generation += 1
+        token = self.generation
+        settings = self.backend.current_api_settings().copy()
+        languages = self.languages.values()
+        self.last_success = False
+        self.status.set('翻译中…')
+        def work():
+            try:
+                self.outcomes.put((token, self.backend.request_translation(text, **settings, **languages), True))
+            except Exception as error:
+                self.outcomes.put((token, self.backend.error_message(error), False))
+        threading.Thread(target=work, daemon=True).start()
+
+    def poll(self):
+        try:
+            while True:
+                token, text, success = self.outcomes.get_nowait()
+                if token == self.generation:
+                    self.last_success = success
+                    self.status.set('翻译完成' if success else text)
+                    self.result.config(state='normal')
+                    self.result.delete('1.0', 'end')
+                    self.result.insert('1.0', text if success else '')
+                    self.result.config(state='disabled')
+        except queue.Empty:
+            pass
+        self.root.after(60, self.poll)
+
+    def copy(self):
+        text = self.result.get('1.0', 'end-1c')
+        if text:
+            self.backend.pyperclip.copy(text)
+            self.status.set('已复制译文')
 
 
 class SettingsWindow:
     def __init__(self, root, backend, current=None, page='model'):
         self.backend = backend
-        current = current or backend.current_api_settings()
         self.window = tk.Toplevel(root)
         self.window.title('译刻设置')
-        self.window.configure(bg=P['bg'])
-        self.window.geometry('804x558')
+        self.window.geometry('680x480')
         self.window.resizable(False, False)
-        self.window.grab_set()
-        self.window.lift()
+        self.window.configure(bg=P['bg'])
+        self.window.bind('<Command-w>', lambda e: self.window.destroy())
+        self.window.bind('<Escape>', lambda e: self.window.destroy())
         self.result = None
+        current = current or backend.current_api_settings()
         self.key = tk.StringVar(value=current.get('api_key', ''))
         self.base = tk.StringVar(value=current.get('base_url') or backend.DEFAULT_BASE_URL)
         self.model = tk.StringVar(value=current.get('model') or backend.MODEL)
         hotkey = backend.load_hotkey_settings()
         self.modifier = tk.StringVar(value=hotkey['modifier'])
         self.interval = tk.DoubleVar(value=hotkey['interval'])
-        self.startup = backend.is_startup_enabled()
-        self.startup_original = self.startup
+        self.display = tk.StringVar(value=backend._read_config().get('settings', 'display_mode', fallback='system'))
+        self.startup = tk.BooleanVar(value=backend.is_startup_enabled())
         self.show_key = False
         self.testing = False
         self.outcomes = queue.Queue()
-        self.status = tk.StringVar(value='尚未测试')
+        self.status = tk.StringVar(value='尚未测试连接')
         self.error = tk.StringVar()
-        self.sidebar = tk.Frame(self.window, bg=P['sidebar'], width=184)
-        self.sidebar.pack(side='left', fill='y')
-        self.sidebar.pack_propagate(False)
-        self.logo = ImageTk.PhotoImage(make_logo(size=30), master=self.window)
-        tk.Label(self.sidebar, image=self.logo, bg=P['sidebar']).place(x=20, y=34)
-        label(self.sidebar, '译刻', bold=True).place(x=60, y=34)
-        label(self.sidebar, 'Yike', 12, P['muted']).place(x=60, y=54)
+        self.advanced = False
+        nav = tk.Frame(self.window, bg=P['bg'], padx=24, pady=8)
+        nav.pack(fill='x')
         self.nav = {}
-        for i, (key, text) in enumerate([('general', '通用'), ('model', '模型服务'),
-                                        ('appearance', '外观'), ('hotkeys', '快捷键'),
-                                        ('about', '关于译刻')]):
-            control = button(self.sidebar, text, lambda k=key: self.navigate(k),
-                             plain=True, align='left', icon_photo=nav_icon(key, self.window))
-            control.place(x=12, y=110+i*40, width=160, height=34)
-            self.nav[key] = control
-        label(self.sidebar, '一刻即译', 12, P['muted']).place(x=24, y=514)
-        self.content = tk.Frame(self.window, bg=P['bg'])
-        self.content.pack(side='left', fill='both', expand=True)
-        self.window.bind('<Escape>', lambda e: self.window.destroy())
-        self.window.bind('<Return>', lambda e: self.save())
-        self.window.bind('<Command-s>', lambda e: self.save())
+        for key, text in [('general', '通用'), ('hotkeys', '快捷键'), ('model', '模型')]:
+            self.nav[key] = button(nav, text, lambda k=key: self.navigate(k))
+            self.nav[key].pack(side='left', padx=(0, 8))
+        self.content = tk.Frame(self.window, bg=P['bg'], padx=24, pady=8)
+        self.content.pack(fill='both', expand=True)
         self.navigate(page)
-        self.window.after(80, self.poll)
-        self.window.update_idletasks()
-        self.window.geometry(f'+{max(0,(root.winfo_screenwidth()-804)//2)}+{max(30,(root.winfo_screenheight()-558)//2)}')
-
-    def heading(self, title, subtitle):
-        label(self.content, title, 24, bold=True).place(x=36, y=30)
-        label(self.content, subtitle, 12, P['muted']).place(x=36, y=64)
-
-    def field(self, title, variable, x, y, width, masked=False):
-        label(self.content, title, bold=True).place(x=x, y=y)
-        frame = tk.Canvas(self.content, bg=P['bg'], highlightthickness=0)
-        frame.place(x=x, y=y+28, width=width, height=36)
-
-        def draw_border(focused=False):
-            frame.delete('field_border')
-            border = rounded_rect(frame, (0, 0, width, 36), 7, fill=P['bg'],
-                                  outline=P['accent'] if focused else P['field_border'])
-            frame.addtag_withtag('field_border', border)
-
-        draw_border()
-        entry = tk.Entry(frame, textvariable=variable, show='•' if masked else '',
-                         font=(FONT, -13), bg=P['bg'], fg=P['text'], relief='flat',
-                         highlightthickness=0, insertbackground=P['text'],
-                         selectbackground=P['selection'], selectforeground=P['on_accent'])
-        entry.place(x=10, y=7, width=width-20, height=22)
-        entry.bind('<FocusIn>', lambda event: draw_border(True))
-        entry.bind('<FocusOut>', lambda event: draw_border(False))
-        return entry
+        self.poll()
 
     def navigate(self, page):
-        self.page = page
+        self.page = page if page in self.nav else 'general'
         for name, control in self.nav.items():
-            control.primary = False
-            control.plain = name != page
-            control.palette = {**P, 'surface': '#e9e9e9' if name == page else P['surface']}
-            control.draw()
+            control.plain = name != self.page
+            control.config(state='normal')
         for child in self.content.winfo_children():
             child.destroy()
-        if page == 'model':
-            self.heading('模型服务', '连接你的模型，让翻译即刻发生。')
-            label(self.content, '服务提供商', bold=True).place(x=36, y=100)
-            card = tk.Canvas(self.content, bg='white', highlightthickness=0)
-            card.place(x=36, y=130, width=548, height=58)
-            rounded_rect(card, (0, 0, 548, 58), 10, fill='#fafafa', outline=P['border'])
-            label(card, 'DeepSeek' if 'api.deepseek.com' in self.base.get() else '自定义接口', bold=True, background='#fafafa').place(x=16, y=10)
-            label(card, 'OpenAI 兼容接口', 12, P['muted'], background='#fafafa').place(x=16, y=31)
-            self.key_entry = self.field('API Key', self.key, 36, 212, 548, not self.show_key)
-            label(self.content, '仅保存在本机', 12, P['muted']).place(x=466, y=212)
-            self.field('接口地址', self.base, 36, 290, 268)
-            self.field('模型', self.model, 320, 290, 264)
-            label(self.content, '支持 OpenAI 兼容接口，可填写完整请求地址。', 12, P['muted']).place(x=36, y=368)
-            button(self.content, '测试中…' if self.testing else '测试连接', self.test,
-                   state='disabled' if self.testing else 'normal').place(x=36, y=400, width=92, height=30)
-            tk.Label(self.content, textvariable=self.status, bg='white', fg=P['muted'],
-                     font=(FONT, -12), anchor='w', wraplength=350).place(x=144, y=401, width=404, height=38)
-            self.key_visibility = button(
-                self.content, '', self.toggle_key, compact=True,
-                icon_photo=visibility_icon(self.show_key, self.window))
-            self.key_visibility.place(x=540, y=244, width=32, height=28)
-            # Leave room for the visibility action at the end of the key field.
-            self.key_entry.place_configure(width=484)
-        elif page == 'general':
-            self.heading('通用', '管理译刻的日常运行方式。')
-            label(self.content, '登录时启动译刻', bold=True).place(x=36, y=122)
-            label(self.content, '在菜单栏待命，随时翻译选中的文字。', 12, P['muted']).place(x=36, y=151)
-            button(self.content, '已开启' if self.startup else '已关闭', self.toggle_startup,
-                   primary=self.startup).place(x=480, y=120, width=100, height=30)
-        elif page == 'appearance':
-            self.heading('外观', '黑白之间，专注文字本身。')
-            label(self.content, '极简主义', 17, bold=True).place(x=36, y=122)
-            label(self.content, '单色图标 · 浅色阅读背景 · 一致的控件与间距', 13, P['muted']).place(x=36, y=155)
-            sample = tk.Frame(self.content, bg=P['sidebar'], padx=24, pady=24)
-            sample.place(x=36, y=206, width=548, height=154)
-            label(sample, 'A little progress, every day.', 13, P['muted']).pack(anchor='w')
-            label(sample, '每天进步一点点。', 22).pack(anchor='w', pady=(16, 0))
-        elif page == 'hotkeys':
-            self.heading('快捷键', '选中文字，双击触发键即可翻译。')
-            label(self.content, '触发键', bold=True).place(x=36, y=124)
-            for i, (key, (text, _)) in enumerate(self.backend.HOTKEY_OPTIONS.items()):
-                button(self.content, text, lambda k=key: self.select_key(k),
-                       primary=self.modifier.get() == key).place(x=36+i*138, y=154, width=128, height=30)
-            label(self.content, '双击间隔', bold=True).place(x=36, y=226)
-            button(self.content, '−', lambda: self.adjust(-0.05)).place(x=36, y=258, width=32, height=30)
-            label(self.content, f'{self.interval.get():.2f} 秒').place(x=88, y=263)
-            button(self.content, '+', lambda: self.adjust(0.05)).place(x=168, y=258, width=32, height=30)
-            label(self.content, '间隔越短越灵敏，范围为 0.20–1.00 秒。', 12, P['muted']).place(x=36, y=312)
+        titles = {'general': '通用', 'hotkeys': '快捷键', 'model': '模型'}
+        label(self.content, titles[self.page], 22, bold=True).pack(anchor='w', pady=(0, 12))
+        if self.page == 'general':
+            ttk.Checkbutton(self.content, text='登录时启动', variable=self.startup, command=self.toggle_startup).pack(anchor='w', pady=8)
+            label(self.content, '显示模式').pack(anchor='w', pady=8)
+            row = tk.Frame(self.content, bg=P['bg'])
+            row.pack(fill='x')
+            for value, title in [('system', '跟随系统'), ('light', '浅色'), ('dark', '深色')]:
+                ttk.Radiobutton(row, text=title, value=value, variable=self.display, command=self.save_display).pack(side='left', padx=(0, 16))
+            label(self.content, '选中文字，双击 Ctrl 查看译文。关闭主窗口后仍会监听快捷键。', wraplength=600).pack(anchor='w', pady=24)
+        elif self.page == 'hotkeys':
+            label(self.content, '触发键').pack(anchor='w')
+            row = tk.Frame(self.content, bg=P['bg'])
+            row.pack(fill='x', pady=8)
+            for key, (title, _) in self.backend.HOTKEY_OPTIONS.items():
+                ttk.Radiobutton(row, text=title, value=key, variable=self.modifier, command=self.save_hotkey).pack(side='left', padx=(0, 16))
+            label(self.content, '双击间隔（0.20–1.00 秒）').pack(anchor='w', pady=8)
+            row = tk.Frame(self.content, bg=P['bg'])
+            row.pack(fill='x')
+            button(row, '−', lambda: self.adjust(-.05)).pack(side='left')
+            label(row, f'{self.interval.get():.2f} 秒').pack(side='left', padx=16)
+            button(row, '+', lambda: self.adjust(.05)).pack(side='left')
+            self.permission = tk.StringVar()
+            tk.Label(self.content, textvariable=self.permission, bg=P['bg'], fg=P['text'], wraplength=600, anchor='w').pack(fill='x', pady=16)
+            button(self.content, '打开辅助功能设置', self.backend.open_permissions).pack(anchor='w')
+            label(self.content, '授权后监听器将自动重试。可在主窗口输入框选字试用。', wraplength=600).pack(anchor='w', pady=16)
         else:
-            self.heading('关于译刻', 'Yike · 一刻即译')
-            label(self.content, '选中文字，双击触发键。', 17, bold=True).place(x=36, y=124)
-            label(self.content, '译刻会在选区附近显示译文。可复制、朗读或固定弹窗。\n\n'
-                  '首次使用，请在系统设置中授予辅助功能权限。\n'
-                  '翻译会把选中文字发送至你配置的模型服务。\n'
-                  '朗读使用 Microsoft Edge 在线语音服务。\n\n'
-                  'API Key 以明文保存在本机，请勿分享配置文件。',
-                  13, P['muted'], justify='left', wraplength=530).place(x=36, y=164)
-        tk.Frame(self.content, bg=P['border'], height=1).place(x=36, y=464, width=548)
-        tk.Label(self.content, textvariable=self.error, bg='white', fg='#a12d23',
-                 font=(FONT, -11), wraplength=350, anchor='w').place(x=36, y=482, width=350, height=52)
-        button(self.content, '取消', self.window.destroy).place(x=424, y=490, width=72, height=30)
-        button(self.content, '保存', self.save, primary=True).place(x=508, y=490, width=76, height=30)
+            self.field('服务商 / 模型', self.model)
+            self.key_entry = self.field('API Key · macOS 钥匙串', self.key, masked=not self.show_key)
+            row = tk.Frame(self.content, bg=P['bg'])
+            row.pack(fill='x', pady=8)
+            self.key_visibility = button(row, '隐藏' if self.show_key else '显示', self.toggle_key)
+            self.key_visibility.pack(side='left')
+            button(row, '保存密钥与模型', self.save).pack(side='left', padx=8)
+            test = button(row, '测试连接', self.test)
+            test.pack(side='left')
+            if self.testing:
+                test.config(state='disabled')
+            button(self.content, '收起高级设置' if self.advanced else '高级设置', self.toggle_advanced).pack(anchor='w')
+            if self.advanced:
+                self.field('接口地址（默认 DeepSeek）', self.base)
+            tk.Label(self.content, textvariable=self.status, bg=P['bg'], fg=P['muted'], anchor='w', wraplength=600).pack(fill='x', pady=8)
+        tk.Label(self.content, textvariable=self.error, bg=P['bg'], fg=P['text'], anchor='w', wraplength=600).pack(fill='x', pady=8)
+
+    def field(self, title, variable, masked=False):
+        label(self.content, title, bold=True).pack(anchor='w', pady=(4, 4))
+        frame = tk.Frame(self.content, bg=P['bg'], borderwidth=0, highlightthickness=1, highlightbackground=P['border'], highlightcolor=P['border'], padx=8, pady=6)
+        frame.pack(fill='x', pady=(0, 4))
+        entry = tk.Entry(frame, textvariable=variable, show='•' if masked else '', font=(FONT, 13),
+                         relief='flat', borderwidth=0, highlightthickness=0,
+                         bg=P['bg'], fg=P['text'], insertbackground=P['text'])
+        entry.pack(fill='x')
+        return entry
 
     def toggle_key(self):
         self.show_key = not self.show_key
         self.navigate('model')
 
-    def toggle_startup(self):
-        self.startup = not self.startup
-        self.navigate('general')
+    def toggle_advanced(self):
+        self.advanced = not self.advanced
+        self.navigate('model')
 
-    def select_key(self, key):
-        self.modifier.set(key)
-        self.navigate('hotkeys')
+    def toggle_startup(self):
+        try:
+            self.backend.set_startup(self.startup.get())
+            self.error.set('')
+        except OSError:
+            self.startup.set(self.backend.is_startup_enabled())
+            self.error.set('无法修改登录启动项，请检查权限。')
+
+    def save_hotkey(self):
+        self.backend.save_hotkey_settings(self.modifier.get(), self.interval.get())
+        self.backend.apply_hotkey_settings({'modifier': self.modifier.get(), 'interval': self.interval.get()})
 
     def adjust(self, amount):
-        self.interval.set(round(min(1.0, max(0.2, self.interval.get()+amount)), 2))
+        self.interval.set(round(min(1., max(.2, self.interval.get()+amount)), 2))
+        self.save_hotkey()
         self.navigate('hotkeys')
 
-    def test(self):
-        if self.testing:
-            return
+    def save_display(self):
+        cfg = self.backend._read_config()
+        if not cfg.has_section('settings'):
+            cfg.add_section('settings')
+        cfg['settings']['display_mode'] = self.display.get()
+        self.backend._write_config(cfg)
+        self.backend.update_appearance(self.window._root(), self.display.get())
+
+    def save(self):
         settings, error = self.backend.validate_api_settings(self.key.get(), self.base.get(), self.model.get())
         if error:
             self.error.set(error)
+            return False
+        try:
+            self.backend.save_api_settings(**settings)
+        except (OSError, self.backend.CredentialError) as error:
+            self.error.set('保存失败；旧配置保留。请检查钥匙串和配置目录权限。')
+            return False
+        self.backend.apply_api_settings(settings)
+        self.result = settings
+        self.error.set('')
+        self.status.set('已保存到钥匙串；尚未验证连接。')
+        return True
+
+    def test(self):
+        if self.testing or not self.save():
             return
+        settings = self.backend.current_api_settings().copy()
         self.testing = True
         self.status.set('正在连接…')
         self.navigate('model')
@@ -240,13 +336,15 @@ class SettingsWindow:
             try:
                 self.backend.request_translation('Hello', **settings)
                 self.outcomes.put('连接成功')
-            except Exception:
-                self.outcomes.put('连接失败，请检查接口、密钥及网络。')
+            except Exception as error:
+                self.outcomes.put(self.backend.error_message(error))
         threading.Thread(target=work, daemon=True).start()
 
     def poll(self):
         if not self.window.winfo_exists():
             return
+        if self.page == 'hotkeys':
+            self.permission.set(self.backend.input_status_text())
         try:
             self.status.set(self.outcomes.get_nowait())
             self.testing = False
@@ -254,21 +352,4 @@ class SettingsWindow:
                 self.navigate('model')
         except queue.Empty:
             pass
-        self.window.after(80, self.poll)
-
-    def save(self):
-        settings, error = self.backend.validate_api_settings(self.key.get(), self.base.get(), self.model.get())
-        if error:
-            self.error.set(error)
-            return
-        try:
-            self.backend.save_preferences(settings, self.modifier.get(), self.interval.get())
-            if self.startup != self.startup_original:
-                self.backend.set_startup(self.startup)
-        except OSError:
-            self.error.set('保存失败，请检查配置目录的写入权限。')
-            return
-        self.backend.apply_api_settings(settings)
-        self.backend.apply_hotkey_settings({'modifier': self.modifier.get(), 'interval': self.interval.get()})
-        self.result = settings
-        self.window.destroy()
+        self.window.after(100, self.poll)

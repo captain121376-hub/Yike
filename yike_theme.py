@@ -34,3 +34,9 @@ def make_logo(size=64):
     draw.polygon([(136, 91), (212, 52), (212, 114), (166, 139),
                   (166, 181), (100, 216), (100, 173), (136, 153)], fill='white')
     return image.resize((size, size), Image.Resampling.LANCZOS)
+
+LIGHT_PALETTE = PALETTE.copy()
+DARK_PALETTE = dict(bg='#202020', surface='#2c2c2c', sidebar='#252525',
+                    text='#eeeeee', muted='#b0b0b0', border='#454545',
+                    field_border='#666666', accent='#dddddd',
+                    selection='#555555', on_accent='#202020')

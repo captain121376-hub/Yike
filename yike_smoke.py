@@ -1,60 +1,54 @@
-"""Isolated Cocoa-to-Tk menu smoke test, also runnable inside a built bundle."""
-import tempfile
-from pathlib import Path
-
+"""Native Cocoa menu dispatch and Tk window lifecycle, no credentials/network."""
 
 def run(backend):
     root = backend.tk.Tk()
     root.withdraw()
-    checks = []
+    app = backend.Application(root)
     errors = []
-    with tempfile.TemporaryDirectory(prefix='yike-menu-') as directory:
-        original = backend.CONFIG_FILE
-        backend.CONFIG_FILE = str(Path(directory)/'translator_config.ini')
-        icon = backend.setup_tray(root)
-        timers = []
-
-        def trigger(index):
-            def native_action(timer):
-                # This must run in Cocoa's event dispatch, not a Tk callback.
-                icon._menu_handle[0].performActionForItemAtIndex_(index)
-            return native_action
-
-        for delay, index in ((.15,0), (.55,1), (.95,2), (1.35,0), (1.8,4)):
-            timers.append(backend.AppKit.NSTimer.scheduledTimerWithTimeInterval_repeats_block_(
-                delay, False, trigger(index)))
-
-        def check(expected, close=False):
-            try:
-                windows = [w for w in root.winfo_children() if w.winfo_exists()]
-                assert len(windows) == 1, f'Expected one settings window, got {len(windows)}'
-                title = [child.cget('text') for frame in windows[0].winfo_children()
-                         for child in frame.winfo_children()
-                         if isinstance(child, backend.tk.Label)]
-                assert expected in title, f'Missing page: {expected}'
-                checks.append(expected)
-                if close:
-                    windows[0].destroy()
-            except Exception as error:
-                errors.append(str(error))
-
-        root.after(400, lambda: check('模型服务'))
-        root.after(800, lambda: check('快捷键'))
-        root.after(1200, lambda: check('关于译刻', close=True))
-        root.after(1600, lambda: check('模型服务'))
-        root.after(5000, root.quit)
+    checks = []
+    def check():
         try:
-            root.mainloop()
+            # Exercise native status-menu callback, then drain on Tk thread.
+            app.icon._menu_handle[0].performActionForItemAtIndex_(1)
+            app.drain()
+            assert app.editor.window.winfo_exists()
+            app.editor.window.destroy()
+            assert app.main_window is None
+            assert root.state() == 'withdrawn'
+            popup = backend.PopupManager(root, poll=False)
+            popup._show('界面测试', '界面测试（未调用 API）', 100, 100)
+            root.update()
+            assert app.main_window is None
+            assert root.state() == 'withdrawn'
+            popup.close()
+            # Reopen generated during panel mapping must not open the editor.
+            root.tk.call('::tk::mac::ReopenApplication')
+            app.drain()
+            assert app.main_window is None
+            backend._last_hotkey_trigger = float('-inf')
+            root.tk.call('::tk::mac::ReopenApplication')
+            app.drain()
+            root.update()
+            assert app.main_window.root.state() == 'normal'
+            app.main_window.root.iconify()
+            app.commands.put('main')
+            app.drain()
+            root.update()
+            assert app.main_window.root.state() == 'normal'
+            checks.append('hotkey popup without main window, menu, reopen, minimized restore')
+        except Exception as error:
+            errors.append(str(error))
         finally:
-            for timer in timers:
-                timer.invalidate()
-            icon.stop()
-            for window in list(root.winfo_children()):
-                window.destroy()
-            for job in root.tk.splitlist(root.tk.call('after','info')):
-                root.after_cancel(job)
-            root.destroy()
-            backend.CONFIG_FILE = original
-    if errors or len(checks) != 4:
-        raise RuntimeError(f'Menu smoke test failed: {errors}; checks={checks}')
-    print('MENU_SMOKE_OK: settings, shortcuts, about, close/reopen, quit', flush=True)
+            root.quit()
+    root.after(400, check)
+    root.after(8000, root.quit)
+    try:
+        root.mainloop()
+    finally:
+        app.icon.stop()
+        for job in root.tk.splitlist(root.tk.call('after', 'info')):
+            root.tk.call('after', 'cancel', job)
+        root.destroy()
+    if errors or not checks:
+        raise RuntimeError(f'Menu smoke failed: {errors}')
+    print('MENU_SMOKE_OK: ' + ', '.join(checks), flush=True)

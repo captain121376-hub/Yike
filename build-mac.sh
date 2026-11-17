@@ -7,7 +7,17 @@ APP="releases/macos/Yike.app"
 "$PY" setup.py py2app --dist-dir releases/macos --bdist-base build-macos
 # Some framework distributions bundle static stubs that cannot be signed.
 find "$APP/Contents/Frameworks" -name '*stub.a' -delete
-codesign --force --deep --sign - "$APP"
+# Prefer a stable local identity when exactly one is available. Never publish.
+SIGN_IDENTITY="${YIKE_CODESIGN_IDENTITY:-}"
+if [ -z "$SIGN_IDENTITY" ]; then
+    IDENTITIES="$(security find-identity -v -p codesigning | sed -n 's/.*) \([A-F0-9]\{40\}\) ".*/\1/p')"
+    if [ "$(echo "$IDENTITIES" | sed '/^$/d' | wc -l | tr -d ' ')" = "1" ]; then
+        SIGN_IDENTITY="$IDENTITIES"
+    else
+        SIGN_IDENTITY="-"
+    fi
+fi
+codesign --force --deep --sign "$SIGN_IDENTITY" "$APP"
 codesign --verify --deep --strict "$APP"
 STAGING="$(mktemp -d)"
 trap 'rm -rf "$STAGING"' EXIT

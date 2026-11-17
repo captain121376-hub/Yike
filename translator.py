@@ -12,6 +12,10 @@ import threading
 import time
 import tkinter as tk
 import AppKit
+import Quartz
+import ApplicationServices as AX
+import logging
+from yike_security import read_key, write_key, CredentialError
 import pyperclip
 import pystray
 import requests
@@ -20,6 +24,7 @@ from pynput import mouse as pynmouse
 from PIL import ImageTk
 from yike_theme import MODEL, BASE_URL, PALETTE, api_settings_from_config, make_logo
 from yike_widgets import YikeButton
+from yike_languages import LANGUAGES, resolve_languages, translation_prompt
 
 SYS_FONT = 'SF Pro Text'
 SYS_FONT_UI = 'SF Pro Text'
@@ -53,21 +58,33 @@ def _read_config() -> configparser.ConfigParser:
 
 def _write_config(cfg: configparser.ConfigParser):
     os.makedirs(os.path.dirname(CONFIG_FILE), exist_ok=True)
-    with open(CONFIG_FILE, 'w', encoding='utf-8') as f:
+    with tempfile.NamedTemporaryFile('w', dir=os.path.dirname(CONFIG_FILE), delete=False, encoding='utf-8') as f:
+        temporary = f.name
         cfg.write(f)
+    os.replace(temporary, CONFIG_FILE)
 
 
 def load_api_settings() -> dict:
     """api_key, base_url and model; empty base_url / model mean the defaults."""
     cfg = _read_config()
-    return api_settings_from_config(cfg)
+    settings = api_settings_from_config(cfg)
+    legacy = settings['api_key']
+    if legacy:
+        # Verify first. Failure must leave the only existing credential intact.
+        write_key(legacy)
+        save_api_settings(**settings)
+    else:
+        settings['api_key'] = read_key()
+    return settings
 
 
 def save_api_settings(api_key: str, base_url: str='', model: str=''):
     cfg = _read_config()
     if not cfg.has_section('settings'):
         cfg.add_section('settings')
-    cfg['settings'].update(api_key=api_key, base_url=base_url, model=model, defaults_version='2')
+    write_key(api_key)
+    cfg['settings'].update(base_url=base_url, model=model, defaults_version='2')
+    cfg.remove_option('settings', 'api_key')
     _write_config(cfg)
 
 
@@ -128,6 +145,8 @@ def apply_hotkey_settings(settings: dict):
     _hotkey_modifier = settings.get('modifier', DEFAULT_HOTKEY_MODIFIER)
     if _hotkey_modifier not in HOTKEY_OPTIONS:
         _hotkey_modifier = DEFAULT_HOTKEY_MODIFIER
+    if '_gesture' in globals():
+        _gesture.reset()
     _double_click_interval = min(HOTKEY_INTERVAL_MAX, max(HOTKEY_INTERVAL_MIN, float(settings.get('interval', DEFAULT_DOUBLE_CLICK_INTERVAL))))
 
 
@@ -211,14 +230,33 @@ def chat_completions_url(base_url: str='') -> str:
 
 
 def detect_lang(text: str) -> str:
+    if any('\u3040' <= ch <= '\u30ff' for ch in text):
+        return 'ja'
+    if any('\uac00' <= ch <= '\ud7af' for ch in text):
+        return 'ko'
     for ch in text:
         if '一' <= ch <= '鿿':
             return 'zh'
     return 'en'
 
 
-def request_translation(text: str, api_key: str, base_url: str='', model: str='') -> str:
-    prompt = f'请将以下中文翻译成英文，只输出翻译结果：\n{text}' if detect_lang(text) == 'zh' else f'请将以下英文翻译成中文，只输出翻译结果：\n{text}'
+def translation_direction(text, source_lang='auto', target_lang='auto'):
+    if not text.strip():
+        return '自动识别语言…'
+    source, target = resolve_languages(text, source_lang, target_lang, detect_lang)
+    return f'{LANGUAGES[source]} → {LANGUAGES[target]}'
+
+
+def remove_popup_shadow(window):
+    window.update_idletasks()
+    for native in AppKit.NSApplication.sharedApplication().windows():
+        if str(native.title()) == window.title():
+            native.setHasShadow_(False)
+            native.invalidateShadow()
+
+
+def request_translation(text: str, api_key: str, base_url: str='', model: str='', source_lang='auto', target_lang='auto') -> str:
+    prompt = translation_prompt(text, source_lang, target_lang, detect_lang)
     from urllib.parse import urlsplit
     endpoint = chat_completions_url(base_url)
     payload = {'model': model.strip() or MODEL, 'messages': [{'role': 'user', 'content': prompt}], 'max_tokens': 512, 'temperature': 0.3}
@@ -229,11 +267,22 @@ def request_translation(text: str, api_key: str, base_url: str='', model: str=''
     return r.json()['choices'][0]['message']['content'].strip()
 
 
+_language_choices = {'source_lang': 'auto', 'target_lang': 'auto'}
+
+
+def language_choices():
+    return _language_choices.copy()
+
+
+def set_language_choices(source_lang, target_lang):
+    _language_choices.update(source_lang=source_lang, target_lang=target_lang)
+
+
 def translate(text: str) -> str:
     try:
         return request_translation(text, API_KEY, API_BASE_URL, API_MODEL)
-    except Exception as e:
-        return f'[Error: {e}]'
+    except Exception as error:
+        return error_message(error)
 
 
 def speak_text(text: str, on_done, popup: 'tk.Toplevel'):
@@ -384,7 +433,7 @@ def choose_popup_position(bounds: tuple[int, int, int, int], width: int, height:
         py = top - height - 12
     else:
         py = min(max(bottom + 12, min_y), max_y)
-    return (px, py)
+    return (round(px), round(py))
 
 
 def send_ctrl_c():
@@ -430,69 +479,134 @@ _other_key_in_ctrl = False
 _translation_lock = threading.Lock()
 
 
-def translation_worker():
-    if not _translation_lock.acquire(blocking=False):
-        return
+def error_message(error):
+    if isinstance(error, requests.Timeout):
+        return '连接超时，请重试。'
+    if isinstance(error, requests.HTTPError):
+        status = error.response.status_code if error.response is not None else 0
+        return {401: 'API Key 无效（401），请在设置中更换。',
+                403: '服务拒绝访问（403），请检查权限。',
+                429: '请求过于频繁或额度不足（429），请稍后重试。'}.get(status, '模型服务返回错误，请稍后重试。')
+    if isinstance(error, requests.ConnectionError):
+        return '无法连接网络，请检查网络后重试。'
+    if isinstance(error, CredentialError):
+        return str(error)
+    return '请求失败，请检查模型配置后重试。'
+
+
+def accessibility_allowed():
+    return bool(AX.AXIsProcessTrusted())
+
+
+def open_permissions():
+    subprocess.Popen(['open', 'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility'])
+
+
+def selected_text(pid):
+    """AX only: no simulated copy, no clipboard mutation, no activation."""
+    if not accessibility_allowed():
+        raise RuntimeError('请在系统设置 → 隐私与安全性 → 辅助功能中授权译刻，然后重试。')
+    # Secure Event Input covers password fields even when the AX role is unavailable.
+    import ctypes
+    carbon = ctypes.CDLL('/System/Library/Frameworks/Carbon.framework/Carbon')
+    if carbon.IsSecureEventInputEnabled():
+        raise RuntimeError('安全输入已开启，译刻不会读取此输入框。')
+    app = AX.AXUIElementCreateApplication(pid)
+    AX.AXUIElementSetMessagingTimeout(app, .25)
+    status, element = AX.AXUIElementCopyAttributeValue(app, 'AXFocusedUIElement', None)
+    if status or element is None:
+        raise RuntimeError('无法读取此应用选区，请复制文字到译刻主窗口翻译。')
+    AX.AXUIElementSetMessagingTimeout(element, .25)
+    _, role = AX.AXUIElementCopyAttributeValue(element, 'AXSubrole', None)
+    if role == 'AXSecureTextField':
+        raise RuntimeError('安全输入框不可读取。')
+    status, text = AX.AXUIElementCopyAttributeValue(element, 'AXSelectedText', None)
+    if status:
+        raise RuntimeError('此应用不提供选区访问，请复制文字到译刻主窗口翻译。')
+    return str(text or '').strip()
+
+
+_request_sequence = 0
+_request_guard = threading.Lock()
+
+
+def capture_selection(pid, timeout=.8):
+    """Freeze the source selection before Tk can activate any new window."""
+    outcome = queue.Queue(maxsize=1)
+    def read():
+        try:
+            outcome.put((selected_text(pid), None))
+        except Exception as error:
+            outcome.put(('', error))
+    threading.Thread(target=read, daemon=True).start()
     try:
-        mx, my = get_mouse_pos()
-        selection_bounds = resolve_selection_bounds()
-        try:
-            old_clip = pyperclip.paste()
-        except Exception:
-            old_clip = ''
-        pyperclip.copy('')
-        send_ctrl_c()
-        text = pyperclip.paste().strip()
-        try:
-            if old_clip:
-                pyperclip.copy(old_clip)
-        except Exception:
-            pass
+        text, error = outcome.get(timeout=timeout)
+    except queue.Empty:
+        raise RuntimeError('读取选区超时，请重新选中文字后重试，或粘贴到主窗口。') from None
+    if error:
+        raise error
+    return text
+
+
+def translation_worker():
+    global _request_sequence
+    with _request_guard:
+        _request_sequence += 1
+        request_id = _request_sequence
+    mx, my = get_mouse_pos()
+    pid = get_foreground_window()
+    bounds = resolve_selection_bounds()
+    logging.info('hotkey.detected')
+    languages = language_choices()
+    text, selection_error = '', None
+    try:
+        text = capture_selection(pid)
+    except Exception as error:
+        selection_error = error
+    # The captured source is now independent of focus changes caused by Tk.
+    _ui_queue.put(('begin', request_id, mx, my, bounds))
+    try:
+        if selection_error:
+            raise selection_error
         if not text:
-            return
-        _ui_queue.put(('show', text, '翻译中…', mx, my, selection_bounds))
-        _ui_queue.put(('update', translate(text)))
-    finally:
-        _translation_lock.release()
+            raise RuntimeError('请先选中文字。')
+        logging.info('selection.captured')
+        _ui_queue.put(('source', request_id, text))
+        if not API_KEY:
+            raise RuntimeError('请先在设置 → 模型中保存 API Key。')
+        logging.info('translate.started')
+        result = request_translation(text, **current_api_settings(), **languages)
+        logging.info('translate.finished')
+        _ui_queue.put(('result', request_id, result))
+    except Exception as error:
+        message = str(error) if isinstance(error, RuntimeError) else error_message(error)
+        _ui_queue.put(('error', request_id, message))
 
 
 MAX_HOLD = 0.35
 
 
+from yike_gesture import DoubleTap
+_gesture = DoubleTap()
+_last_hotkey_trigger = float('-inf')
+_popup_transition = False
+
+
 def on_key_press(key):
-    global _ctrl_pressed, _ctrl_press_time, _other_key_in_ctrl, _simulating
     if _simulating:
         return
     if key in hotkey_keys(_hotkey_modifier):
-        if not _ctrl_pressed:
-            _ctrl_pressed = True
-            _ctrl_press_time = time.time()
-            _other_key_in_ctrl = False
-    else:
-        _mouse_selection.clear()
-        if _ctrl_pressed:
-            _other_key_in_ctrl = True
+        _ui_queue.put(('key_seen', None))
+    if key == pynkb.Key.esc:
+        _ui_queue.put(('escape', None))
+    _gesture.event(key, True, hotkey_keys(_hotkey_modifier), _double_click_interval, time.monotonic())
 
 
 def on_key_release(key):
-    global _ctrl_pressed, _last_ctrl_click_t, _simulating
-    if _simulating:
-        return
-    if key not in hotkey_keys(_hotkey_modifier):
-        return
-    if not _ctrl_pressed:
-        return
-    hold = time.time() - _ctrl_press_time
-    _ctrl_pressed = False
-    if hold > MAX_HOLD or _other_key_in_ctrl:
-        _last_ctrl_click_t = 0.0
-        return
-    now = time.time()
-    if now - _last_ctrl_click_t < _double_click_interval:
-        _last_ctrl_click_t = 0.0
+    global _last_hotkey_trigger
+    if not _simulating and _gesture.event(key, False, hotkey_keys(_hotkey_modifier), _double_click_interval, time.monotonic()):
+        _last_hotkey_trigger = time.monotonic()
         threading.Thread(target=translation_worker, daemon=True).start()
-    else:
-        _last_ctrl_click_t = now
 
 
 def _hotkey_display_name() -> str:
@@ -504,7 +618,9 @@ def save_preferences(settings: dict, modifier: str, interval: float):
     cfg = _read_config()
     if not cfg.has_section('settings'):
         cfg.add_section('settings')
-    cfg['settings'].update(**settings, defaults_version='2', hotkey_modifier=modifier,
+    write_key(settings['api_key'])
+    cfg.remove_option('settings', 'api_key')
+    cfg['settings'].update(base_url=settings.get('base_url', ''), model=settings.get('model', ''), defaults_version='2', hotkey_modifier=modifier,
                            double_click_interval=str(interval))
     # Discard obsolete appearance configuration without changing API credentials.
     for section in ('appearance', 'glass'):
@@ -529,18 +645,43 @@ class PopupManager:
         self.pinned = False
         self._listener = None
         self._outside = queue.Queue()
-        self._scale = ui_scale(root)
+        self._scale = 1.0
+        self.request_id = None
+        self.status = None
         if poll:
             self._poll()
 
     def _poll(self):
+        # Do not schedule a second drain while Cocoa/Tk is constructing a popup.
+        try:
+            self._drain_messages()
+        finally:
+            self.root.after(50, self._poll)
+
+    def _drain_messages(self):
         try:
             while True:
                 message = _ui_queue.get_nowait()
-                if message[0] == 'show':
-                    self._show(*message[1:])
-                elif message[0] == 'update' and self.popup and self.popup.winfo_exists():
-                    self._set_result(message[1])
+                kind, request_id, *values = message
+                if kind == 'key_seen':
+                    if self.status is not None:
+                        self.status.set('已收到触发键；请完整按下并松开两次。')
+                elif kind == 'escape':
+                    if not self.pinned:
+                        self.close()
+                elif kind == 'begin' and request_id == _request_sequence:
+                    if self.status is not None:
+                        self.status.set('已识别双击，正在读取选区…')
+                    self._show('', '读取选区 / 翻译中…', *values)
+                    self.request_id = request_id
+                elif request_id == self.request_id and self.popup and self.popup.winfo_exists():
+                    if kind == 'source':
+                        self._original = values[0]
+                        self.direction.config(text=translation_direction(values[0], **self.languages.values()))
+                        self.source.config(text=values[0][:240])
+                    elif kind in ('result', 'error'):
+                        self._valid_result = kind == 'result'
+                        self._set_result(values[0])
         except queue.Empty:
             pass
         try:
@@ -553,7 +694,6 @@ class PopupManager:
                         self.close()
         except queue.Empty:
             pass
-        self.root.after(50, self._poll)
 
     def close(self):
         if self._listener:
@@ -562,42 +702,63 @@ class PopupManager:
         if self.popup and self.popup.winfo_exists():
             self.popup.destroy()
         self.popup = None
+        self.request_id = None
 
     def _show(self, text, placeholder, x, y, selection_bounds=None):
-        from yike_ui import label, button
+        global _popup_transition, _last_hotkey_trigger
+        _popup_transition = True
+        try:
+            self._build_popup(text, placeholder, x, y, selection_bounds)
+        finally:
+            _popup_transition = False
+            _last_hotkey_trigger = time.monotonic()
+
+    def _build_popup(self, text, placeholder, x, y, selection_bounds=None):
+        from yike_ui import label, button, LanguageControls
         self.close()
         self._original = text
         self._translation = ''
+        self._valid_result = False
         self.pinned = False
         self.anchor = (x, y)
         self.bounds = selection_bounds
         self.dragged = False
         w = self.popup = tk.Toplevel(self.root)
+        w.title('译刻翻译')
         w.configure(bg=PALETTE['bg'])
         # Keep short and long selections visually consistent with the approved design.
-        w.minsize(round(480*self._scale), round(316*self._scale))
+        w.minsize(400, 240)
         w.overrideredirect(True)
+        try:
+            w.tk.call('::tk::unsupported::MacWindowStyle', 'style', w._w, 'help', 'noActivates')
+        except tk.TclError:
+            pass
         w.attributes('-topmost', True)
-        w.bind('<Escape>', lambda e: self.close())
-        body = tk.Frame(w, bg='white', padx=20, pady=16)
+        w.bind('<Escape>', lambda e: self.close() if not self.pinned else None)
+        body = tk.Frame(w, bg=PALETTE['bg'], padx=20, pady=16)
         body.pack(fill='both', expand=True)
-        header = tk.Frame(body, bg='white')
+        header = tk.Frame(body, bg=PALETTE['bg'])
         header.pack(fill='x', pady=(0, 12))
         self.logo = ImageTk.PhotoImage(make_logo(size=20), master=w)
-        tk.Label(header, image=self.logo, bg='white').pack(side='left')
+        tk.Label(header, image=self.logo, bg=PALETTE['bg']).pack(side='left')
         name = label(header, '译刻', bold=True)
         name.pack(side='left', padx=8)
         button(header, '×', self.close, compact=True).pack(side='right')
         self.pin = button(header, '固定', self.toggle_pin)
         self.pin.pack(side='right', padx=(0, 8))
         tk.Frame(body, bg=PALETTE['border'], height=1).pack(fill='x', pady=(0, 16))
-        direction = '中文 → 英语' if detect_lang(text) == 'zh' else '英语 → 中文'
-        label(body, direction, 12, PALETTE['muted']).pack(anchor='w', pady=(0, 12))
-        source = label(body, text if len(text) <= 240 else text[:240]+'…', 13,
-                       PALETTE['muted'], justify='left', wraplength=round(440*self._scale))
+        source_header = tk.Frame(body, bg=PALETTE['bg'])
+        source_header.pack(fill='x', pady=(0, 8))
+        label(source_header, '输入原文', 12).pack(side='left', padx=(0, 6))
+        self.languages = LanguageControls(source_header, sys.modules[__name__], self.retranslate, self.swap_languages)
+        self.languages.pack(side='left')
+        self.direction = label(body, translation_direction(text, **self.languages.values()), 12, PALETTE['muted'])
+        self.direction.pack(anchor='w', pady=(0, 12))
+        source = self.source = label(body, text if len(text) <= 240 else text[:240]+'…', 13,
+                       PALETTE['muted'], justify='left', wraplength=352)
         source.pack(anchor='w', pady=(0, 16))
         self.result_text = tk.Text(body, bg=PALETTE['bg'], fg=PALETTE['muted'],
-                                   font=(SYS_FONT, -20), width=32, height=2,
+                                   font=(SYS_FONT, 14), width=32, height=2,
                                    wrap='word', relief='flat', highlightthickness=0,
                                    borderwidth=0, selectbackground=PALETTE['selection'],
                                    selectforeground='white', padx=0, pady=0)
@@ -607,16 +768,21 @@ class PopupManager:
         self.result_text.bind('<Command-c>', self.copy_selection)
         self.result_text.bind('<Command-a>', self.select_all)
         tk.Frame(body, bg=PALETTE['border'], height=1).pack(fill='x', pady=(16, 12))
-        footer = tk.Frame(body, bg='white')
+        footer = tk.Frame(body, bg=PALETTE['bg'])
         footer.pack(fill='x')
         self.speak_btn = button(footer, '朗读原文', self.speak, state='disabled')
         self.speak_btn.pack(side='left')
         self.copy_btn = button(footer, '复制', self.copy, state='disabled')
         self.copy_btn.pack(side='right')
+        button(footer, '设置…', lambda: self.root.event_generate('<<YikeSettings>>')).pack(side='right', padx=8)
         for widget in (header, name, source):
             widget.bind('<ButtonPress-1>', self.start_drag)
             widget.bind('<B1-Motion>', self.drag)
         self.position()
+        w.deiconify()
+        w.lift()
+        remove_popup_shadow(w)
+        logging.info('popup.shown')
         # Start outside-click listening after the gesture that opened the popup.
         w.after(300, lambda: self.listen(w))
 
@@ -633,7 +799,7 @@ class PopupManager:
         x, y = choose_popup_position(self.bounds or (*self.anchor, *self.anchor),
                                     self.popup.winfo_width(), self.popup.winfo_height(),
                                     get_work_area(*self.anchor))
-        self.popup.geometry(f'+{x}+{y}')
+        self.popup.geometry(f'{round(x):+d}{round(y):+d}')
 
     def _set_result(self, text):
         self._translation = text
@@ -648,9 +814,45 @@ class PopupManager:
         self.speak_btn.config(state='normal')
         self.position()
 
+    def retranslate(self):
+        global _request_sequence
+        if not self._original:
+            return
+        with _request_guard:
+            _request_sequence += 1
+            self.request_id = _request_sequence
+        token = self.request_id
+        text = self._original
+        languages = self.languages.values()
+        settings = current_api_settings().copy()
+        self._valid_result = False
+        self._translation = ''
+        self.direction.config(text=translation_direction(text, **languages))
+        self.result_text.config(state='normal')
+        self.result_text.delete('1.0', 'end')
+        self.result_text.insert('1.0', '翻译中…')
+        self.result_text.config(state='disabled', fg=PALETTE['muted'])
+        self.copy_btn.config(state='disabled')
+        def work():
+            try:
+                if not settings['api_key']:
+                    raise RuntimeError('请先在设置 → 模型中保存 API Key。')
+                result = request_translation(text, **settings, **languages)
+                _ui_queue.put(('result', token, result))
+            except Exception as error:
+                message = str(error) if isinstance(error, RuntimeError) else error_message(error)
+                _ui_queue.put(('error', token, message))
+        threading.Thread(target=work, daemon=True).start()
+
+    def swap_languages(self):
+        self.languages.swap(self._original)
+        if self._valid_result and self._translation:
+            self._original = self._translation
+            self.source.config(text=self._original[:240])
+        self.retranslate()
+
     def toggle_pin(self):
         self.pinned = not self.pinned
-        self.pin.primary = self.pinned
         self.pin.config(text='已固定' if self.pinned else '固定')
 
     def select_all(self, event=None):
@@ -688,57 +890,177 @@ class PopupManager:
         left, top, right, bottom = get_work_area(x, y)
         x = max(left, min(x, right-self.popup.winfo_width()))
         y = max(top, min(y, bottom-self.popup.winfo_height()))
-        self.popup.geometry(f'+{x}+{y}')
+        self.popup.geometry(f'{round(x):+d}{round(y):+d}')
+
+
+def update_appearance(root, mode='system'):
+    from yike_theme import LIGHT_PALETTE, DARK_PALETTE
+    old = PALETTE.copy()
+    app = AppKit.NSApplication.sharedApplication()
+    names = {'light': AppKit.NSAppearanceNameAqua, 'dark': AppKit.NSAppearanceNameDarkAqua}
+    app.setAppearance_(AppKit.NSAppearance.appearanceNamed_(names[mode]) if mode in names else None)
+    appearance = app.effectiveAppearance().bestMatchFromAppearancesWithNames_([
+        AppKit.NSAppearanceNameAqua, AppKit.NSAppearanceNameDarkAqua])
+    PALETTE.update(DARK_PALETTE if appearance == AppKit.NSAppearanceNameDarkAqua else LIGHT_PALETTE)
+    replacements = {old[k]: PALETTE[k] for k in old}
+    def visit(widget):
+        for option in ('bg', 'fg', 'insertbackground', 'selectbackground', 'selectforeground', 'highlightbackground', 'highlightcolor'):
+            try:
+                color = str(widget.cget(option))
+                if color in replacements:
+                    widget.configure(**{option: replacements[color]})
+            except tk.TclError:
+                pass
+        if isinstance(widget, YikeButton):
+            widget.draw()
+        for child in widget.winfo_children():
+            visit(child)
+    visit(root)
+
+
+_input_state = '正在启动快捷键监听…'
+
+
+def input_status_text():
+    return _input_state
+
+
+class InputService:
+    def __init__(self, root, status):
+        from yike_input import NativeKeyboard
+        self.root, self.status = root, status
+        self.mouse = None
+        keys = {59: pynkb.Key.ctrl_l, 62: pynkb.Key.ctrl_r,
+                55: pynkb.Key.cmd_l, 54: pynkb.Key.cmd_r,
+                58: pynkb.Key.alt_l, 61: pynkb.Key.alt_r,
+                56: pynkb.Key.shift_l, 60: pynkb.Key.shift_r, 53: pynkb.Key.esc}
+        self.keyboard = NativeKeyboard(on_key_press, on_key_release, keys)
+        self.started = self.keyboard.start()
+        self.authorized = None
+        self.tick()
+
+    def tick(self):
+        global _input_state
+        allowed = accessibility_allowed()
+        if allowed != self.authorized:
+            _gesture.reset()
+            self.keyboard.down.clear()
+            self.authorized = allowed
+            # Re-register global monitor after TCC permission changes.
+            self.keyboard.stop()
+            self.started = self.keyboard.start()
+        if not allowed:
+            _input_state = '快捷键：未获辅助功能授权。请到设置 → 快捷键授权译刻。'
+        elif not self.started:
+            _input_state = '快捷键：事件监控启动失败，请退出译刻后重新打开。'
+        else:
+            _input_state = f'快捷键已就绪：双击 {_hotkey_modifier}（{_double_click_interval:.2f} 秒）'
+            if self.mouse is None or not self.mouse.is_alive():
+                self.mouse = pynmouse.Listener(on_click=_mouse_selection.on_click, on_scroll=_mouse_selection.on_scroll)
+                self.mouse.start()
+        self.status.set(_input_state)
+        self.root.after(2000, self.tick)
+
+    def stop(self):
+        self.keyboard.stop()
+        if self.mouse:
+            self.mouse.stop()
+        self.mouse = None
+
+
+class Application:
+    def __init__(self, root):
+        from yike_ui import MainWindow
+        self.root = root
+        self.commands = queue.Queue()
+        self.editor = None
+        self.main_window = None
+        self.status = tk.StringVar(master=root, value='请先配置 API Key。' if not API_KEY else '就绪')
+        self.input_status = tk.StringVar(master=root, value='正在启动快捷键监听…')
+        root.bind('<Map>', lambda event: root.withdraw() if event.widget is root else None)
+        root.protocol('WM_DELETE_WINDOW', root.withdraw)
+        root.createcommand('::tk::mac::ReopenApplication', self.reopen)
+        root.createcommand('::tk::mac::ShowPreferences', lambda: self.commands.put('settings'))
+        root.createcommand('::tk::mac::Quit', lambda: self.commands.put('quit'))
+        root.bind_all('<Command-comma>', lambda e: self.settings())
+        root.bind('<<YikeSettings>>', lambda e: self.settings())
+        menu = tk.Menu(root)
+        app_menu = tk.Menu(menu, name='apple', tearoff=False)
+        app_menu.add_command(label='关于译刻', command=self.about)
+        app_menu.add_separator()
+        app_menu.add_command(label='设置…', accelerator='⌘,', command=self.settings)
+        app_menu.add_separator()
+        app_menu.add_command(label='退出译刻', accelerator='⌘Q', command=root.quit)
+        menu.add_cascade(label='译刻', menu=app_menu)
+        root.config(menu=menu)
+        root.bind_all('<Command-q>', lambda e: root.quit())
+        self.icon = pystray.Icon('Yike', make_logo(), '译刻 Yike', pystray.Menu(
+            pystray.MenuItem('打开译刻', lambda i, m: self.commands.put('main')),
+            pystray.MenuItem('设置…', lambda i, m: self.commands.put('settings')),
+            pystray.MenuItem('退出译刻', lambda i, m: self.commands.put('quit'))))
+        self.icon.run_detached()
+        # pystray may choose accessory mode; product requires a regular Dock app.
+        AppKit.NSApplication.sharedApplication().setActivationPolicy_(AppKit.NSApplicationActivationPolicyRegular)
+        self.drain()
+        self.appearance_tick()
+
+    def appearance_tick(self):
+        update_appearance(self.root, _read_config().get('settings', 'display_mode', fallback='system'))
+        self.root.after(1500, self.appearance_tick)
+
+    def reopen(self):
+        # Cocoa can deliver reopen while Tk maps the first selection panel.
+        # Never interpret that activation as a request for the manual editor.
+        self.commands.put(('reopen', time.monotonic(), _popup_transition))
+
+    def show(self):
+        from yike_ui import MainWindow
+        if self.main_window is None or not self.main_window.root.winfo_exists():
+            window = tk.Toplevel(self.root)
+            self.main_window = MainWindow(window, sys.modules[__name__], self.settings,
+                                          self.status, self.input_status)
+        window = self.main_window.root
+        window.deiconify()
+        window.state('normal')
+        window.lift()
+        AppKit.NSApplication.sharedApplication().activateIgnoringOtherApps_(True)
+        window.focus_force()
+
+    def settings(self):
+        from yike_ui import SettingsWindow
+        if self.editor is None or not self.editor.window.winfo_exists():
+            self.editor = SettingsWindow(self.root, sys.modules[__name__])
+        self.editor.window.deiconify()
+        self.editor.window.lift()
+        self.editor.window.focus_force()
+
+    def about(self):
+        from tkinter import messagebox
+        messagebox.showinfo('关于译刻', '译刻 Yike 1.1.0\n一刻即译。\nAPI Key 存入 macOS 钥匙串。\n翻译原文发送至所配置的模型服务；朗读使用 Microsoft 在线语音。', parent=self.root)
+
+    def drain(self):
+        try:
+            while True:
+                command = self.commands.get_nowait()
+                if isinstance(command, tuple) and command[0] == 'reopen':
+                    _, triggered_at, during_popup = command
+                    if during_popup or triggered_at - _last_hotkey_trigger < 1.5:
+                        continue
+                    command = 'main'
+                if command == 'quit':
+                    self.root.quit()
+                    return
+                if command == 'main':
+                    self.show()
+                else:
+                    self.settings()
+        except queue.Empty:
+            pass
+        self.root.after(50, self.drain)
 
 
 def setup_tray(root):
-    # Cocoa can call menu actions while Tcl has released its Python thread state.
-    # Never call Tk (even after()) in these actions. A Tcl timer drains the queue.
-    commands = queue.Queue()
-    editor = None
-    stopped = False
-
-    def settings(page):
-        def action(icon, item):
-            commands.put(('settings', page))
-        return action
-
-    def quit_app(icon, item):
-        commands.put(('quit', None))
-
-    icon = pystray.Icon('Yike', make_logo(), '译刻 Yike · 一刻即译', pystray.Menu(
-        pystray.MenuItem('设置…', settings('model')),
-        pystray.MenuItem('快捷键…', settings('hotkeys')),
-        pystray.MenuItem('关于译刻', settings('about')),
-        pystray.Menu.SEPARATOR,
-        pystray.MenuItem('退出译刻', quit_app)))
-
-    def drain():
-        nonlocal editor, stopped
-        try:
-            while True:
-                command, page = commands.get_nowait()
-                if command == 'quit':
-                    stopped = True
-                    root.quit()
-                    return
-                from yike_ui import SettingsWindow
-                if editor is None or not editor.window.winfo_exists():
-                    editor = SettingsWindow(root, sys.modules[__name__], page=page)
-                else:
-                    editor.navigate(page)
-                editor.window.deiconify()
-                editor.window.lift()
-                editor.window.focus_force()
-        except queue.Empty:
-            pass
-        finally:
-            if not stopped:
-                root.after(50, drain)
-
-    icon.run_detached()
-    root.after(50, drain)
-    return icon
+    return Application(root).icon
 
 
 def main():
@@ -750,24 +1072,30 @@ def main():
         return
     root = tk.Tk()
     root.withdraw()
-    apply_api_settings(load_api_settings())
+    credential_error = ''
+    try:
+        apply_api_settings(load_api_settings())
+    except CredentialError as error:
+        credential_error = str(error)
     apply_hotkey_settings(load_hotkey_settings())
-    while not API_KEY:
-        if show_settings_dialog(root) is None:
-            root.destroy()
-            return
-    keyboard = pynkb.Listener(on_press=on_key_press, on_release=on_key_release)
-    mouse = pynmouse.Listener(on_click=_mouse_selection.on_click, on_scroll=_mouse_selection.on_scroll)
-    keyboard.start()
-    mouse.start()
-    icon = setup_tray(root)
+    # Missing credentials must not prevent the app or hotkey service starting.
+    app = Application(root)
+    update_appearance(root, _read_config().get('settings', 'display_mode', fallback='system'))
+    inputs = InputService(root, app.input_status)
+    # Start as a quiet selection utility; Dock/menu explicitly opens the editor.
+    root.withdraw()
+    if not API_KEY or credential_error:
+        app.settings()
+    if credential_error:
+        app.status.set(credential_error)
+    icon = app.icon
     popups = PopupManager(root)
+    popups.status = app.status
     try:
         root.mainloop()
     finally:
         popups.close()
-        keyboard.stop()
-        mouse.stop()
+        inputs.stop()
         icon.stop()
         root.destroy()
 
