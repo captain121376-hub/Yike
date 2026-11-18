@@ -5,7 +5,7 @@ BASE_URL = 'https://api.deepseek.com'
 LEGACY_MODEL = 'glm-4-flash-250414'
 LEGACY_BASE_URL = 'https://open.bigmodel.cn/api/paas/v4'
 PALETTE = dict(bg='#ffffff', surface='#f4f4f4', sidebar='#f7f7f7',
-               text='#202020', muted='#6f6f6f', border='#e6e6e6',
+               text='#202020', muted='#6f6f6f', faint='#9a9a9a', border='#e6e6e6',
                field_border='#d8d8d8', accent='#252525',
                selection='#414141', on_accent='#ffffff')
 
@@ -37,6 +37,6 @@ def make_logo(size=64):
 
 LIGHT_PALETTE = PALETTE.copy()
 DARK_PALETTE = dict(bg='#202020', surface='#2c2c2c', sidebar='#252525',
-                    text='#eeeeee', muted='#b0b0b0', border='#454545',
+                    text='#eeeeee', muted='#b0b0b0', faint='#8a8a8a', border='#454545',
                     field_border='#666666', accent='#dddddd',
                     selection='#555555', on_accent='#202020')

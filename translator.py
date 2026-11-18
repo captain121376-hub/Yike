@@ -23,7 +23,6 @@ from pynput import keyboard as pynkb
 from pynput import mouse as pynmouse
 from PIL import ImageTk
 from yike_theme import MODEL, BASE_URL, PALETTE, api_settings_from_config, make_logo
-from yike_widgets import YikeButton
 from yike_languages import LANGUAGES, resolve_languages, translation_prompt
 
 SYS_FONT = 'SF Pro Text'
@@ -502,40 +501,24 @@ def open_permissions():
     subprocess.Popen(['open', 'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility'])
 
 
-def selected_text(pid):
+def selected_text(pid, point=None):
     """AX only: no simulated copy, no clipboard mutation, no activation."""
     if not accessibility_allowed():
         raise RuntimeError('请在系统设置 → 隐私与安全性 → 辅助功能中授权译刻，然后重试。')
-    # Secure Event Input covers password fields even when the AX role is unavailable.
-    import ctypes
-    carbon = ctypes.CDLL('/System/Library/Frameworks/Carbon.framework/Carbon')
-    if carbon.IsSecureEventInputEnabled():
-        raise RuntimeError('安全输入已开启，译刻不会读取此输入框。')
-    app = AX.AXUIElementCreateApplication(pid)
-    AX.AXUIElementSetMessagingTimeout(app, .25)
-    status, element = AX.AXUIElementCopyAttributeValue(app, 'AXFocusedUIElement', None)
-    if status or element is None:
-        raise RuntimeError('无法读取此应用选区，请复制文字到译刻主窗口翻译。')
-    AX.AXUIElementSetMessagingTimeout(element, .25)
-    _, role = AX.AXUIElementCopyAttributeValue(element, 'AXSubrole', None)
-    if role == 'AXSecureTextField':
-        raise RuntimeError('安全输入框不可读取。')
-    status, text = AX.AXUIElementCopyAttributeValue(element, 'AXSelectedText', None)
-    if status:
-        raise RuntimeError('此应用不提供选区访问，请复制文字到译刻主窗口翻译。')
-    return str(text or '').strip()
+    from yike_selection import read_app_selection, secure_event_input_enabled
+    return read_app_selection(pid, secure_input=secure_event_input_enabled(), point=point)
 
 
 _request_sequence = 0
 _request_guard = threading.Lock()
 
 
-def capture_selection(pid, timeout=.8):
+def capture_selection(pid, timeout=.8, point=None):
     """Freeze the source selection before Tk can activate any new window."""
     outcome = queue.Queue(maxsize=1)
     def read():
         try:
-            outcome.put((selected_text(pid), None))
+            outcome.put((selected_text(pid) if point is None else selected_text(pid, point=point), None))
         except Exception as error:
             outcome.put(('', error))
     threading.Thread(target=read, daemon=True).start()
@@ -560,7 +543,8 @@ def translation_worker():
     languages = language_choices()
     text, selection_error = '', None
     try:
-        text = capture_selection(pid)
+        point = ((bounds[0]+bounds[2])/2, (bounds[1]+bounds[3])/2) if bounds else (mx, my)
+        text = capture_selection(pid, point=point)
     except Exception as error:
         selection_error = error
     # The captured source is now independent of focus changes caused by Tk.
@@ -911,7 +895,8 @@ def update_appearance(root, mode='system'):
                     widget.configure(**{option: replacements[color]})
             except tk.TclError:
                 pass
-        if isinstance(widget, YikeButton):
+        if callable(getattr(widget, 'draw', None)) and getattr(widget, 'palette', None) is not None:
+            # Palette canvases keep their own drawings; repaint them for the new mode.
             widget.draw()
         for child in widget.winfo_children():
             visit(child)

@@ -1,9 +1,9 @@
-"""Compact Tk macOS windows, native ttk controls, one monochrome palette."""
+"""Compact Tk macOS windows, shared monochrome controls, one palette."""
 import queue
 import threading
 import tkinter as tk
-from tkinter import ttk
 from yike_theme import PALETTE as P
+from yike_widgets import ChoiceRow, LinkButton, Stepper, Switch
 
 FONT = 'SF Pro Text'
 
@@ -179,11 +179,18 @@ class MainWindow:
 
 
 class SettingsWindow:
+    TITLES = {'general': '通用', 'hotkeys': '快捷键', 'model': '模型'}
+    SUBTITLES = {
+        'general': '登录启动与显示方式。',
+        'hotkeys': '双击 Ctrl，译出选中文字。',
+        'model': '连接你的模型，让翻译即刻发生。',
+    }
+
     def __init__(self, root, backend, current=None, page='model'):
         self.backend = backend
         self.window = tk.Toplevel(root)
         self.window.title('译刻设置')
-        self.window.geometry('680x480')
+        self.window.geometry('700x520')
         self.window.resizable(False, False)
         self.window.configure(bg=P['bg'])
         self.window.bind('<Command-w>', lambda e: self.window.destroy())
@@ -198,87 +205,194 @@ class SettingsWindow:
         self.interval = tk.DoubleVar(value=hotkey['interval'])
         self.display = tk.StringVar(value=backend._read_config().get('settings', 'display_mode', fallback='system'))
         self.startup = tk.BooleanVar(value=backend.is_startup_enabled())
+        self.permission = tk.StringVar()
         self.show_key = False
         self.testing = False
         self.outcomes = queue.Queue()
         self.status = tk.StringVar(value='尚未测试连接')
         self.error = tk.StringVar()
+        self.footer_text = tk.StringVar()
         self.advanced = False
-        nav = tk.Frame(self.window, bg=P['bg'], padx=24, pady=8)
-        nav.pack(fill='x')
+        self.page = page
         self.nav = {}
-        for key, text in [('general', '通用'), ('hotkeys', '快捷键'), ('model', '模型')]:
-            self.nav[key] = button(nav, text, lambda k=key: self.navigate(k))
-            self.nav[key].pack(side='left', padx=(0, 8))
-        self.content = tk.Frame(self.window, bg=P['bg'], padx=24, pady=8)
-        self.content.pack(fill='both', expand=True)
+        self.status.trace_add('write', lambda *a: self._sync_footer())
+        self.error.trace_add('write', lambda *a: self._sync_footer())
+        self._build_shell()
         self.navigate(page)
         self.poll()
+
+    def _build_shell(self):
+        self.sidebar = tk.Frame(self.window, bg=P['bg'], width=176)
+        self.sidebar.pack(side='left', fill='y')
+        self.sidebar.pack_propagate(False)
+        tk.Frame(self.window, bg=P['border'], width=1).pack(side='left', fill='y')
+        self.content = tk.Frame(self.window, bg=P['bg'], padx=30, pady=24)
+        self.content.pack(side='left', fill='both', expand=True)
+        brand = tk.Frame(self.sidebar, bg=P['bg'])
+        brand.pack(fill='x', padx=24, pady=(24, 0))
+        label(brand, '译刻', 16, bold=True).pack(anchor='w')
+        label(brand, 'Yike', 10, P['faint']).pack(anchor='w', pady=(2, 0))
+        nav = tk.Frame(self.sidebar, bg=P['bg'])
+        nav.pack(fill='x', pady=(34, 0))
+        for key, text in self.TITLES.items():
+            control = LinkButton(nav, text, lambda k=key: self.navigate(k), palette=P,
+                                 font=(FONT, 13), marker=True, width=176, height=34)
+            control.pack(fill='x')
+            self.nav[key] = control
+        label(self.sidebar, '一刻即译', 10, P['faint']).pack(side='bottom', anchor='w',
+                                                           padx=24, pady=18)
 
     def navigate(self, page):
         self.page = page if page in self.nav else 'general'
         for name, control in self.nav.items():
-            control.plain = name != self.page
-            control.config(state='normal')
+            control.active = name == self.page
+            control.draw()
         for child in self.content.winfo_children():
             child.destroy()
-        titles = {'general': '通用', 'hotkeys': '快捷键', 'model': '模型'}
-        label(self.content, titles[self.page], 22, bold=True).pack(anchor='w', pady=(0, 12))
-        if self.page == 'general':
-            ttk.Checkbutton(self.content, text='登录时启动', variable=self.startup, command=self.toggle_startup).pack(anchor='w', pady=8)
-            label(self.content, '显示模式').pack(anchor='w', pady=8)
-            row = tk.Frame(self.content, bg=P['bg'])
-            row.pack(fill='x')
-            for value, title in [('system', '跟随系统'), ('light', '浅色'), ('dark', '深色')]:
-                ttk.Radiobutton(row, text=title, value=value, variable=self.display, command=self.save_display).pack(side='left', padx=(0, 16))
-            label(self.content, '选中文字，双击 Ctrl 查看译文。关闭主窗口后仍会监听快捷键。', wraplength=600).pack(anchor='w', pady=24)
-        elif self.page == 'hotkeys':
-            label(self.content, '触发键').pack(anchor='w')
-            row = tk.Frame(self.content, bg=P['bg'])
-            row.pack(fill='x', pady=8)
-            for key, (title, _) in self.backend.HOTKEY_OPTIONS.items():
-                ttk.Radiobutton(row, text=title, value=key, variable=self.modifier, command=self.save_hotkey).pack(side='left', padx=(0, 16))
-            label(self.content, '双击间隔（0.20–1.00 秒）').pack(anchor='w', pady=8)
-            row = tk.Frame(self.content, bg=P['bg'])
-            row.pack(fill='x')
-            button(row, '−', lambda: self.adjust(-.05)).pack(side='left')
-            label(row, f'{self.interval.get():.2f} 秒').pack(side='left', padx=16)
-            button(row, '+', lambda: self.adjust(.05)).pack(side='left')
-            self.permission = tk.StringVar()
-            tk.Label(self.content, textvariable=self.permission, bg=P['bg'], fg=P['text'], wraplength=600, anchor='w').pack(fill='x', pady=16)
-            button(self.content, '打开辅助功能设置', self.backend.open_permissions).pack(anchor='w')
-            label(self.content, '授权后监听器将自动重试。可在主窗口输入框选字试用。', wraplength=600).pack(anchor='w', pady=16)
-        else:
-            self.field('服务商 / 模型', self.model)
-            self.key_entry = self.field('API Key · macOS 钥匙串', self.key, masked=not self.show_key)
-            row = tk.Frame(self.content, bg=P['bg'])
-            row.pack(fill='x', pady=8)
-            self.key_visibility = button(row, '隐藏' if self.show_key else '显示', self.toggle_key)
-            self.key_visibility.pack(side='left')
-            button(row, '保存密钥与模型', self.save).pack(side='left', padx=8)
-            test = button(row, '测试连接', self.test)
-            test.pack(side='left')
-            if self.testing:
-                test.config(state='disabled')
-            button(self.content, '收起高级设置' if self.advanced else '高级设置', self.toggle_advanced).pack(anchor='w')
-            if self.advanced:
-                self.field('接口地址（默认 DeepSeek）', self.base)
-            tk.Label(self.content, textvariable=self.status, bg=P['bg'], fg=P['muted'], anchor='w', wraplength=600).pack(fill='x', pady=8)
-        tk.Label(self.content, textvariable=self.error, bg=P['bg'], fg=P['text'], anchor='w', wraplength=600).pack(fill='x', pady=8)
+        self._build_page()
 
-    def field(self, title, variable, masked=False):
-        label(self.content, title, bold=True).pack(anchor='w', pady=(4, 4))
-        frame = tk.Frame(self.content, bg=P['bg'], borderwidth=0, highlightthickness=1, highlightbackground=P['border'], highlightcolor=P['border'], padx=8, pady=6)
-        frame.pack(fill='x', pady=(0, 4))
-        entry = tk.Entry(frame, textvariable=variable, show='•' if masked else '', font=(FONT, 13),
-                         relief='flat', borderwidth=0, highlightthickness=0,
-                         bg=P['bg'], fg=P['text'], insertbackground=P['text'])
-        entry.pack(fill='x')
-        return entry
+    def _build_page(self):
+        header = tk.Frame(self.content, bg=P['bg'])
+        header.pack(fill='x')
+        label(header, self.TITLES[self.page], 19, bold=True).pack(anchor='w')
+        label(header, self.SUBTITLES[self.page], 12, P['muted']).pack(anchor='w', pady=(5, 0))
+        footer = self._footer()
+        if self.page == 'model':
+            button(footer, '保存', self.save, primary=True).pack(side='right')
+            test = LinkButton(footer, '测试连接', self.test, palette=P,
+                              font=(FONT, 12), color=P['muted'])
+            if self.testing:
+                test.enabled = False
+                test.draw()
+            test.pack(side='right', padx=(0, 18))
+        self.body = tk.Frame(self.content, bg=P['bg'])
+        self.body.pack(fill='both', expand=True, pady=(22, 0))
+        if self.page == 'general':
+            self._build_general()
+        elif self.page == 'hotkeys':
+            self._build_hotkeys()
+        else:
+            self._build_model()
+        self._sync_footer()
+
+    def _footer(self):
+        footer = tk.Frame(self.content, bg=P['bg'])
+        footer.pack(side='bottom', fill='x')
+        tk.Frame(footer, bg=P['border'], height=1).pack(fill='x')
+        row = tk.Frame(footer, bg=P['bg'])
+        row.pack(fill='x', pady=(12, 0))
+        self.footer_label = tk.Label(row, textvariable=self.footer_text, bg=P['bg'],
+                                     fg=P['muted'], font=(FONT, 11), anchor='w',
+                                     justify='left', wraplength=290)
+        self.footer_label.pack(side='left', fill='x', expand=True)
+        return row
+
+    def _sync_footer(self):
+        if not hasattr(self, 'footer_text'):
+            return
+        if self.error.get():
+            text, ink = self.error.get(), P['text']
+        elif getattr(self, 'page', None) == 'model':
+            text, ink = self.status.get(), P['muted']
+        else:
+            text, ink = '修改会立即保存。', P['muted']
+        self.footer_text.set(text)
+        label = getattr(self, 'footer_label', None)
+        if label is not None and label.winfo_exists():
+            label.configure(fg=ink)
+
+    def _build_general(self):
+        self.startup_switch = self._setting_row(
+            '登录时启动',
+            lambda parent: Switch(parent, self.startup, self.toggle_startup, palette=P))
+        self.display_choice = self._setting_row(
+            '外观',
+            lambda parent: ChoiceRow(
+                parent,
+                [('system', '跟随系统'), ('light', '浅色'), ('dark', '深色')],
+                self.display, self.save_display, palette=P, font=(FONT, 13)))
+        label(self.body, '选中文字，双击 Ctrl 查看译文。关闭主窗口后仍会监听快捷键。',
+              12, P['muted'], wraplength=430, justify='left').pack(anchor='w', pady=(20, 0))
+
+    def _build_hotkeys(self):
+        options = [(key, title) for key, (title, _) in self.backend.HOTKEY_OPTIONS.items()]
+        self.modifier_choice = self._setting_row(
+            '触发键',
+            lambda parent: ChoiceRow(parent, options, self.modifier,
+                                     self.save_hotkey, palette=P, font=(FONT, 13)))
+        self.interval_stepper = self._setting_row(
+            '双击间隔',
+            lambda parent: Stepper(
+                parent, self.interval, self.save_hotkey, palette=P,
+                step=.05, minimum=.2, maximum=1.,
+                formatter=lambda value: f'{value:.2f} 秒'))
+        self._setting_row(
+            '辅助功能',
+            lambda parent: LinkButton(parent, '打开系统设置', self.backend.open_permissions,
+                                      palette=P, font=(FONT, 12), color=P['muted']),
+            note_var=self.permission)
+        label(self.body, '授权后监听器将自动重试，可在主窗口输入框选字试用。',
+              12, P['muted'], wraplength=430, justify='left').pack(anchor='w', pady=(20, 0))
+
+    def _build_model(self):
+        self.field('模型', self.model)
+        self.key_entry, self.key_visibility = self.field(
+            'API Key', self.key, masked=not self.show_key,
+            action=('隐藏' if self.show_key else '显示', self.toggle_key))
+        self.advanced_link = LinkButton(
+            self.body, '▾ 收起高级设置' if self.advanced else '▸ 高级设置',
+            self.toggle_advanced, palette=P, font=(FONT, 12), color=P['muted'])
+        self.advanced_link.pack(anchor='w')
+        if self.advanced:
+            tk.Frame(self.body, bg=P['bg'], height=14).pack(fill='x')
+            self.field('接口地址', self.base)
+
+    def _setting_row(self, title, factory, note_var=None):
+        row = tk.Frame(self.body, bg=P['bg'])
+        row.pack(fill='x')
+        text = tk.Frame(row, bg=P['bg'])
+        text.pack(side='left', fill='x', expand=True, pady=14)
+        label(text, title, 13).pack(anchor='w')
+        if note_var is not None:
+            tk.Label(text, textvariable=note_var, bg=P['bg'], fg=P['muted'],
+                     font=(FONT, 11), anchor='w', justify='left',
+                     wraplength=360).pack(anchor='w', pady=(3, 0))
+        control = factory(row)
+        control.pack(side='right', pady=14, anchor='n')
+        tk.Frame(self.body, bg=P['border'], height=1).pack(fill='x')
+        return control
+
+    def field(self, title, variable, masked=False, action=None):
+        head = tk.Frame(self.body, bg=P['bg'])
+        head.pack(fill='x')
+        label(head, title, 11, P['muted']).pack(side='left')
+        action_control = None
+        if action:
+            text, command = action
+            action_control = LinkButton(head, text, command, palette=P, font=(FONT, 11))
+            action_control.pack(side='right')
+        row = tk.Frame(self.body, bg=P['bg'])
+        row.pack(fill='x')
+        entry = tk.Entry(row, textvariable=variable, show='•' if masked else '',
+                         font=(FONT, 13), relief='flat', borderwidth=0,
+                         highlightthickness=0, bg=P['bg'], fg=P['text'],
+                         insertbackground=P['text'])
+        entry.pack(fill='x', ipady=6)
+        line = tk.Frame(row, bg=P['field_border'], height=1)
+        line.pack(fill='x')
+        entry.bind('<FocusIn>', lambda e: line.configure(bg=P['text']))
+        entry.bind('<FocusOut>', lambda e: line.configure(bg=P['field_border']))
+        tk.Frame(self.body, bg=P['bg'], height=16).pack(fill='x')
+        return entry, action_control
 
     def toggle_key(self):
         self.show_key = not self.show_key
-        self.navigate('model')
+        if getattr(self, 'key_entry', None) is not None and self.key_entry.winfo_exists():
+            self.key_entry.config(show='' if self.show_key else '•')
+            self.key_visibility.text = '隐藏' if self.show_key else '显示'
+            self.key_visibility.draw()
+        else:
+            self.navigate('model')
 
     def toggle_advanced(self):
         self.advanced = not self.advanced
@@ -294,12 +408,12 @@ class SettingsWindow:
 
     def save_hotkey(self):
         self.backend.save_hotkey_settings(self.modifier.get(), self.interval.get())
-        self.backend.apply_hotkey_settings({'modifier': self.modifier.get(), 'interval': self.interval.get()})
+        self.backend.apply_hotkey_settings({'modifier': self.modifier.get(),
+                                            'interval': self.interval.get()})
 
     def adjust(self, amount):
         self.interval.set(round(min(1., max(.2, self.interval.get()+amount)), 2))
         self.save_hotkey()
-        self.navigate('hotkeys')
 
     def save_display(self):
         cfg = self.backend._read_config()

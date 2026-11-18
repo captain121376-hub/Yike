@@ -130,6 +130,53 @@ class TranslatorTests(unittest.TestCase):
             editor.window.destroy()
         self.assertFalse(self.config.exists())
 
+    def test_settings_sidebar_uses_monochrome_controls(self):
+        from tkinter import ttk
+        root=self.root()
+        with patch.object(t,'is_startup_enabled',return_value=False):
+            editor=SettingsWindow(root,t,{'api_key':'sk-test'})
+            for page in ('general','hotkeys','model'):
+                editor.navigate(page)
+                root.update()
+                pending=list(editor.window.winfo_children())
+                while pending:
+                    widget=pending.pop()
+                    self.assertNotIsInstance(widget,(ttk.Checkbutton,ttk.Radiobutton,ttk.Combobox))
+                    pending.extend(widget.winfo_children())
+                self.assertTrue(editor.nav[page].active)
+            editor.navigate('hotkeys')
+            self.assertTrue(editor.nav['hotkeys'].active)
+            self.assertFalse(editor.nav['general'].active)
+            editor.navigate('about')
+            self.assertEqual(editor.page,'general')
+            editor.window.destroy()
+
+    def test_settings_general_switch_and_display_persist(self):
+        root=self.root()
+        with patch.object(t,'is_startup_enabled',return_value=False), \
+             patch.object(t,'set_startup') as startup, \
+             patch.object(t,'update_appearance') as appearance:
+            editor=SettingsWindow(root,t,{'api_key':'sk-test'},page='general')
+            editor.startup_switch.toggle()
+            startup.assert_called_once_with(True)
+            editor.display_choice.select(2)
+            self.assertEqual(editor.display.get(),'dark')
+            self.assertEqual(t._read_config().get('settings','display_mode'),'dark')
+            appearance.assert_called_once()
+            editor.window.destroy()
+
+    def test_settings_hotkey_stepper_saves_interval(self):
+        root=self.root()
+        with patch.object(t,'is_startup_enabled',return_value=False), \
+             patch.object(t,'save_hotkey_settings') as save, \
+             patch.object(t,'apply_hotkey_settings') as apply:
+            editor=SettingsWindow(root,t,{'api_key':'sk-test'},page='hotkeys')
+            editor.interval_stepper.adjust(1)
+            self.assertAlmostEqual(editor.interval.get(),.45)
+            save.assert_called_with('ctrl',.45)
+            apply.assert_called_once()
+            editor.window.destroy()
+
     def test_settings_save_persists_model_and_hotkey(self):
         root=self.root()
         with patch.object(t,'is_startup_enabled',return_value=False), patch.object(t,'set_startup') as startup:
@@ -282,7 +329,7 @@ class TranslatorTests(unittest.TestCase):
             self.assertTrue(all(not w.hasShadow() for w in windows))
 
     def test_selection_is_captured_before_popup_is_queued(self):
-        def read(pid):
+        def read(pid, point=None):
             self.assertTrue(t._ui_queue.empty())
             return '你好'
         with patch.object(t, 'selected_text', side_effect=read), \

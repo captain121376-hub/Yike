@@ -41,6 +41,7 @@ OPTIONS = {
         'yike_gesture',
         'yike_input',
         'yike_languages',
+        'yike_selection',
         'yike_smoke',
     ],
     'resources': ['assets'],
