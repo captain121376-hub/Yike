@@ -1,6 +1,6 @@
 # Yike V1.1 源码审计
 
-审计基线：main，db5755521799fac418d9d911eb2c84f2914bc41d；仅未跟踪的用户文件 yike-macos-ux-spec-v1.1.md。修复分支 fix/yike-v1.1-window-experience。请求中的 /Users/otp/翻译/double-ctrl-translator 不存在，实际目录 /Users/tian/Ryan/yike-译刻。规范附件是目标要求，不是已验证根因。
+审计基线：main，db5755521799fac418d9d911eb2c84f2914bc41d；仅未跟踪的用户文件 yike-macos-ux-spec-v1.1.md。修复分支 fix/yike-v1.1-window-experience。请求中给出的原始目录不存在，实际使用当前工作目录。规范附件是目标要求，不是已验证根因。
 
 框架：Python 3.11+、Tkinter、PyObjC、pynput、pystray；requests HTTP；py2app 打包（setup.py/build-mac.sh）。未发现 entitlements 文件；无 Electron/Tauri/SwiftUI。测试为 unittest；无 lint/typecheck 配置。
 

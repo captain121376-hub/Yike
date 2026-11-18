@@ -1021,7 +1021,7 @@ class Application:
 
     def about(self):
         from tkinter import messagebox
-        messagebox.showinfo('关于译刻', '译刻 Yike 1.1.0\n一刻即译。\nAPI Key 存入 macOS 钥匙串。\n翻译原文发送至所配置的模型服务；朗读使用 Microsoft 在线语音。', parent=self.root)
+        messagebox.showinfo('关于译刻', '译刻 Yike 1.2.0\n一刻即译。\nAPI Key 存入 macOS 钥匙串。\n翻译原文发送至所配置的模型服务；朗读使用 Microsoft 在线语音。', parent=self.root)
 
     def drain(self):
         try:

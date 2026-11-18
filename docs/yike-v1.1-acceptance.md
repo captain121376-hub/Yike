@@ -56,8 +56,8 @@
 
 ## 交付与风险
 
-- 应用：`/Users/tian/Ryan/yike-译刻/releases/macos/Yike.app`
-- 镜像：`/Users/tian/Ryan/yike-译刻/releases/macos/Yike.dmg`
+- 应用：`releases/macos/Yike.app`
+- 镜像：`releases/macos/Yike.dmg`
 - 重建：项目目录执行 `.venv-mac/bin/python -m pip install -r requirements-dev.txt`，然后 `./build-mac.sh`。
 - 主要改动：translator.py（选区/热键/请求/窗口生命周期）、yike_gesture.py（状态机）、yike_security.py（Keychain）、yike_ui.py（主窗和设置）、yike_theme.py（外观 token）、setup.py（Dock/版本/模块）、测试与 README。
 - 剪贴板回退已移除，AX 不兼容网站可能需要主窗粘贴；这是当前兼容性边界。取消使结果失效，不能撤销已发送请求。Tk 控件改善不等于全量 AppKit 界面；真实焦点、系统授权和 Keychain 身份需要验收。

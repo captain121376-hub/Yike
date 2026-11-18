@@ -50,8 +50,8 @@ OPTIONS = {
         'CFBundleName': 'Yike',
         'CFBundleDisplayName': '译刻 Yike',
         'CFBundleIdentifier': 'com.doublectrl.translator',
-        'CFBundleShortVersionString': '1.1.0',
-        'CFBundleVersion': '1.1.0',
+        'CFBundleShortVersionString': '1.2.0',
+        'CFBundleVersion': '1.2.0',
         'LSMinimumSystemVersion': '11.0',
         # 普通 Dock 应用，同时保留菜单栏入口。
         'LSUIElement': False,

@@ -2,6 +2,10 @@
 
 **一刻即译。** macOS 菜单栏划词翻译工具。选中文字，双击 Ctrl，即可在选区附近查看中英翻译。
 
+## 下载安装
+
+从 [Releases](https://github.com/pite1376/Yike/releases/latest) 下载 `Yike-1.2.0-macos.zip` 或 `Yike-1.2.0.dmg`，解压后将 `Yike.app` 拖入“应用程序”。首次打开若被 Gatekeeper 拦截，在“系统设置 → 隐私与安全性”中允许，或右键应用选择“打开”。安装包使用开发证书签名，未做 Apple 公证。
+
 ## 功能
 
 - 黑白极简界面，独立主窗口与三项设置导航；设计稿位于 `design/`。
@@ -50,7 +54,7 @@ API Key 保存到 macOS 登录钥匙串（service: com.doublectrl.translator）�
 
 ## 限制
 
-V1.1 实机验收尚有阻塞，详见 docs/yike-v1.1-acceptance.md。
+V1.1 实机验收仍有部分项目为 BLOCKED，记录见 [docs/yike-v1.1-acceptance.md](docs/yike-v1.1-acceptance.md)；发布包未做 Apple 公证。
 
 适合短句和段落，请求输出上限为 512 tokens；长译文可滚动。默认自动匹配时，中文译为英文、其他语言译为中文；也可显式选择语言，无 OCR。鼠标拖选后优先在选区附近显示；键盘选区回退到鼠标附近。辅助功能权限、目标应用的辅助功能选区支持、真实网络翻译和语音播放需要实机验证。仅使用 Tkinter，未迁移到 SwiftUI/AppKit 原生控件。
 
