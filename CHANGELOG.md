@@ -1,6 +1,6 @@
 # 更新日志
 
-版本号遵循语义化版本；安装包见 [Releases](https://github.com/pite1376/Yike/releases)。
+版本号遵循语义化版本；安装包见 [Releases](https://github.com/captain121376-hub/Yike/releases)。
 
 ## v1.2.0 — 2026-11-18
 

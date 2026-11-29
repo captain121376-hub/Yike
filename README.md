@@ -4,7 +4,7 @@
 
 ## 下载安装
 
-从 [Releases](https://github.com/pite1376/Yike/releases/latest) 下载 `Yike-1.2.0-macos.zip` 或 `Yike-1.2.0.dmg`，解压后将 `Yike.app` 拖入“应用程序”。首次打开若被 Gatekeeper 拦截，在“系统设置 → 隐私与安全性”中允许，或右键应用选择“打开”。安装包使用开发证书签名，未做 Apple 公证。
+从 [Releases](https://github.com/captain121376-hub/Yike/releases/latest) 下载 `Yike-1.2.0-macos.zip` 或 `Yike-1.2.0.dmg`，解压后将 `Yike.app` 拖入“应用程序”。首次打开若被 Gatekeeper 拦截，在“系统设置 → 隐私与安全性”中允许，或右键应用选择“打开”。安装包使用开发证书签名，未做 Apple 公证。
 
 ## 功能
 
